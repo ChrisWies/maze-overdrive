@@ -87,30 +87,44 @@ test('getLevelSize scales 20 -> 25 -> 30 -> ... -> 65 for World 1 and parseCampa
   assert.equal(lv2.floors[0].h, 25);
 });
 
-test('botManager spawns 3 bot types + spawner, crouch behind HALF wall breaks LOS, and first-sight delay blocks instant shot', () => {
-  const { TILE, gridToWorldCenter } = balanceConfig;
-  const level = mazeGenerator.generateLevel({ worldId: 1, level: 1, seed: 'W01-L001' });
-  const bs = botManager.init(level);
-  const types = new Set(bs.bots.map((b) => b.type));
-  assert.ok(types.has('scout'), 'scout spawned');
-  assert.ok(types.has('hunter'), 'hunter spawned');
-  assert.ok(types.has('elite'), 'elite spawned');
-  assert.ok(bs.spawners.length >= 1, 'spawner terminal placed');
+test('botManager uses fair Level-1 roster (3 scouts + 1 hunter, 0 elite/spawner), unlocks all on L3, crouch breaks LOS, and aim delay blocks instant shot', () => {
+  const { TILE, gridToWorldCenter, BOT_STATS } = balanceConfig;
+  // Slower, fairer Level-1 bot speeds
+  assert.ok(BOT_STATS.scout.speed <= 3.0, 'scout speed <= 3.0');
+  assert.ok(BOT_STATS.hunter.speed <= 3.2, 'hunter speed <= 3.2');
+  assert.ok(BOT_STATS.elite.speed <= 2.5, 'elite speed <= 2.5');
+
+  const level1 = mazeGenerator.generateLevel({ worldId: 1, level: 1, seed: 'W01-L001' });
+  const bs1 = botManager.init(level1);
+  assert.equal(bs1.bots.length, 4, 'W01-L001 has 4 bots (3 scouts + 1 hunter)');
+  assert.equal(bs1.bots.filter((b) => b.type === 'scout').length, 3);
+  assert.equal(bs1.bots.filter((b) => b.type === 'hunter').length, 1);
+  assert.equal(bs1.bots.filter((b) => b.type === 'elite').length, 0);
+  assert.equal(bs1.spawners.length, 0);
 
   const spawnPlayer = {
-    x: level.spawn.x,
-    y: level.spawn.y ?? 0,
-    z: level.spawn.z,
+    x: level1.spawn.x,
+    y: level1.spawn.y ?? 0,
+    z: level1.spawn.z,
     eyeHeight: balanceConfig.PLAYER_CONFIG.standEyeHeight,
-    floorIndex: level.spawn.floorIndex ?? 0,
+    floorIndex: level1.spawn.floorIndex ?? 0,
   };
-  for (const b of bs.bots) {
+  for (const b of bs1.bots) {
     assert.equal(
-      botManager.hasBotLineOfSight(level, b, spawnPlayer),
+      botManager.hasBotLineOfSight(level1, b, spawnPlayer),
       false,
       `bot ${b.type} #${b.id} must not spawn with immediate direct LOS to spawn`,
     );
   }
+
+  // Level 3 unlocks all 3 types + spawner terminal
+  const level3 = mazeGenerator.generateLevel({ worldId: 1, level: 3, seed: 'W01-L003' });
+  const bs3 = botManager.init(level3);
+  const types3 = new Set(bs3.bots.map((b) => b.type));
+  assert.ok(types3.has('scout'), 'L3 scout spawned');
+  assert.ok(types3.has('hunter'), 'L3 hunter spawned');
+  assert.ok(types3.has('elite'), 'L3 elite spawned');
+  assert.ok(bs3.spawners.length >= 1, 'L3 spawner terminal placed');
 
   // LOS + crouch stealth test in custom arena
   const arena = makeArena();
@@ -136,13 +150,18 @@ test('botManager spawns 3 bot types + spawner, crouch behind HALF wall breaks LO
   assert.equal(evFirst.botAlerts.length, 1, 'first sight emits alert');
   assert.equal(evFirst.botShots.length, 0, 'first sight delay must prevent instant shot');
 
-  // After aim delay expires, bot fires
-  let totalShots = 0;
-  for (let i = 0; i < 40; i++) {
-    const ev = botManager.update(0.04, { levelData: arena, playerState: pStand });
-    totalShots += ev.botShots.length;
+  // Hunter fires 3-shot burst then pauses >= 1.5s before next shot
+  const shotTimes = [];
+  let simTime = 0.05;
+  for (let i = 0; i < 120; i++) {
+    const dt = 0.04;
+    simTime += dt;
+    const ev = botManager.update(dt, { levelData: arena, playerState: pStand });
+    if (ev.botShots.length > 0) shotTimes.push(simTime);
   }
-  assert.ok(totalShots >= 1, 'bot must fire after aim delay elapses');
+  assert.ok(shotTimes.length >= 4, `hunter should fire burst + follow-up shot, got ${shotTimes.length}`);
+  const pauseGap = shotTimes[3] - shotTimes[2];
+  assert.ok(pauseGap >= 1.5, `hunter must pause >= 1.5s after 3-shot burst, got ${pauseGap.toFixed(2)}s`);
 });
 
 test('botManager headshots (1.5x), knockback, spawner cap/exhaustion, and exportState/importState round-trip', () => {

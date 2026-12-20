@@ -85,6 +85,18 @@ Dieses Dokument protokolliert den aktuellen Entwicklungs- und Teststatus pro Mod
   - Kampf & Game-Over verifiziert: MG beschädigte `Panzer-Basalt` (`150 → 128 HP`), Bots trafen Spieler (`100 → 84 → 15 → 0 HP`), Game-Over-Modal (`MISSION GESCHEITERT`) erschien; `Level neu starten (3/3)` startete `W01-L001` mit `Versuche: 2/3` neu.
   - Seed `W01-L002` über Menü geladen: `25×25`, `Bots / Zentr.: 6 / 1`, `Draw Calls: 26` (`4/4` Chunks); Gesamtkarte (`Tab`) zeigte erkundeten Bereich, 8 Kern-Suchkreise und Legende.
   - *Hinweis:* `webview_browser` erlaubt kein `page.evaluate`/`window.*`, daher wurde der vollständige 8-Kern-Sieg-/Explosions-Loop über `tests/p3.test.mjs` verifiziert und die `25×25`-Stufe über das UI getestet.
+
+### Phase 3.1 — Bot-Balancing & Hybrid Bunker-Hall Sound-Engine
+- **Erledigt (neue/aktualisierte Dateien):**
+  - `src/config/balanceConfig.js` (langsameres Tempo: Scout `2,6`, Hunter `2,9`, Elite `2,15`; langsamere ausweichbare Geschosse `20–28 m/s`; geringere Feuerraten + Hunter-`3er-Salve` mit `1,85s`-Pause; geringerer Schaden; `AUDIO_CONFIG`: `masterVolume: 0.82`, `sfxVolume: 1.0`, `reverbMix: 0.34`, `maxHearingDist: 34`)
+  - `src/gameplay/botManager.js` (`burstCount`/`burstPause`/`burstRemaining` inkl. Reset bei neuem LOS; sanfter Level-1-Start: `3 Scouts + 1 Hunter`, `0` Elite/Zentrale; Level 2 bringt erste Zentrale, Level 3+ Elite)
+  - `src/audio/audio.js` (Komplett-Umbau weg von einfachen Einzel-Oszillatoren: prozeduraler `ConvolverNode` Bunker-Hall `0,65s`, `DynamicsCompressorNode`-Mastering, Soft-Clip-Sättigung `WaveShaperNode`, Pink/Brown/White-Noise-Layering, ±6%-Tonhöhenvariation, deutlich lautere Stereo-Schritte für Spieler/Scout/Hunter/Elite, warme gefilterte Ambient-Drohnen/Industrial-Pulse statt Piep-Musik + Null-Konfig-MP3/OGG-Sample-Loader)
+  - `vite.config.js` (`soundManifestPlugin()` scannt `public/sounds/*.{mp3,ogg,wav}` automatisch und injiziert `window.__MAZE_SOUND_FILES__` — keine Startup-`fetch`-Fehler `403/404` mehr)
+  - `public/sounds/manifest.json` & `public/sounds/README.md` (Anleitung für optionales Drag-&-Drop eigener CC0-Samples)
+  - `tests/p3.test.mjs` (erweitert um Level-1-Roster `4/0`, Level-3-Full-Roster inkl. Elite/Spawner, Tempo-Caps & Hunter-3er-Salven-Pause `>= 1,5s`)
+- **Unit-Tests (`npm test`):** `19/19` bestanden.
+- **Build-Check (`npm run build`):** Erfolgreich (`dist/index.html` enthält `window.__MAZE_SOUND_FILES__ = {};`, `dist/sounds/` kopiert).
+- **Browser-Smoke-Check (`http://127.0.0.1:5173/`):** `0` Konsolenfehler, `0` 403/404, `0` Page-Fehler; `W01-L001`, `20×20`, `Bots / Zentr.: 4 / 0`, `Draw Calls: 20`, `HP: 100 / 100`, `Pistole: 48 → 47`.
 - **Offen:** Start von **Phase 4** (3D-Etagen `E1–E3`, Fallen, Magnete, Drohnen, Zeit-Items, Railgun, Schulter-Slots, XP & Skills) nach Freigabe.
 
 

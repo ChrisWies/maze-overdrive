@@ -112,6 +112,9 @@ function makeBotEntity(type, x, y, z, floorIndex, level, difficulty, spawnerId =
     maxShield: base.shield || 0,
     speed: base.speed * scale.speedMult,
     fireRate: base.fireRate,
+    burstCount: base.burstCount ?? 1,
+    burstPause: base.burstPause ?? 1.6,
+    burstRemaining: base.burstCount ?? 1,
     dmg: Math.max(1, Math.round(base.dmg * diff.botDmg)),
     projectileSpeed: base.projectileSpeed,
     sightRange: base.sightRange,
@@ -268,11 +271,11 @@ export function init(levelData, opts = {}) {
   const baseMinDist = Math.max(6, Math.floor(floor.w * 0.30));
   const farMinDist = Math.max(7, Math.floor(floor.w * 0.38));
 
-  // Build deterministic roster
+  // Build gentle deterministic roster scaling (L1: 3 Scouts + 1 Hunter, L2: +Spawner, L3+: +Elite)
   let scoutCount = 3 + Math.floor((level - 1) / 3);
-  let hunterCount = 2 + Math.floor((level - 1) / 2);
-  let eliteCount = 1 + Math.floor((level - 1) / 4);
-  let spawnerCount = Math.min(3, 1 + Math.floor((level - 1) / 4));
+  let hunterCount = level === 1 ? 1 : 2 + Math.floor((level - 2) / 2);
+  let eliteCount = level < 3 ? 0 : 1 + Math.floor((level - 3) / 4);
+  let spawnerCount = level < 2 ? 0 : Math.min(3, 1 + Math.floor((level - 2) / 4));
 
   if (strictUnlock) {
     if (!isFeatureUnlocked('hunter', level)) hunterCount = 0;
@@ -782,6 +785,7 @@ export function update(dt, ctx = {}) {
       bot.lastKnownPlayer = { x: p.x, z: p.z };
       if (!hadLos) {
         bot.aimTimer = bot.aimDelayMin + rngFn() * (bot.aimDelayMax - bot.aimDelayMin);
+        bot.burstRemaining = bot.burstCount ?? 1;
         events.botAlerts.push({ botId: bot.id, type: bot.type, x: bot.x, y: bot.y, z: bot.z });
       } else {
         bot.aimTimer = Math.max(0, bot.aimTimer - simDt);
@@ -801,10 +805,16 @@ export function update(dt, ctx = {}) {
         bot.warnLaser = null;
       }
 
-      // Shoot only once aimTimer reached 0
+      // Shoot only once aimTimer reached 0; enforce burst pauses so player has clear dodge windows
       if (bot.aimTimer <= 0 && bot.fireCooldown <= 0 && bot.ammo > 0) {
         bot.ammo -= 1;
-        bot.fireCooldown = 1 / Math.max(0.2, bot.fireRate);
+        bot.burstRemaining = (bot.burstRemaining ?? bot.burstCount ?? 1) - 1;
+        if (bot.burstRemaining > 0) {
+          bot.fireCooldown = 1 / Math.max(0.2, bot.fireRate);
+        } else {
+          bot.burstRemaining = bot.burstCount ?? 1;
+          bot.fireCooldown = bot.burstPause ?? (1 / Math.max(0.2, bot.fireRate));
+        }
         const startPos = {
           x: bot.x,
           y: bot.y + bot.height * 0.62,
