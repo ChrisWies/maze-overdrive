@@ -444,6 +444,25 @@ export const TIME_ITEMS = {
   speedup: { duration: 2.8, playerSpeedMultiplier: 2.1, worldTimeScale: 1.0, color: '#c53030' },
 };
 
+export const WEAPONS_CONFIG = {
+  rayMaxDist: 80,
+  previewMaxDist: 42,
+  meleeRange: 2.9,
+  ricochetEpsilon: 0.015,
+  selfHitMinDist: 0.25,
+  maxActiveProjectiles: 96,
+  debrisPoolSize: 240,
+  particleGravity: 18.0,
+  laserTickInterval: 0.08,
+  muzzleFlashDuration: 0.06,
+  hitFlashDuration: 0.35,
+  crateAmmoRefill: {
+    pistol: 16,
+    mg: 35,
+    laser: 25,
+  },
+};
+
 export const DEV_OVERRIDES = {};
 
 const CONFIG_ROOT = {
@@ -458,6 +477,7 @@ const CONFIG_ROOT = {
   MINIMAP_CONFIG,
   BOT_STATS,
   TIME_ITEMS,
+  WEAPONS_CONFIG,
 };
 
 /**

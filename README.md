@@ -8,13 +8,21 @@ Modularer 3D-Voxel-Labyrinth-Shooter im Browser (**Vite + Three.js + Web Audio A
 - [Kompakte KI-Spezifikation (Token-optimiert)](docs/SPEC_AI.md)
 - [Build Notes & Modul-Fortschritt](BUILD_STATUS.md)
 
-## Schnellstart
+## 1-Klick-Start unter Windows (`start.bat`)
+Einfach **`start.bat`** im Projektordner doppelklicken:
+- Prüft automatisch, ob **Node.js & npm** installiert sind (mit klarer Meldung, falls etwas fehlt)
+- Installiert automatisch fehlende/veraltete Bibliotheken (`npm install`)
+- Sucht automatisch einen **freien lokalen Port** (falls `5173` belegt ist, wird automatisch der nächste freie Port ab `5174` gewählt)
+- Startet den Server und **öffnet den Browser automatisch**
+
+## Schnellstart (Terminal / macOS / Linux)
 ```bash
+npm start        # Prüft Pakete, sucht freien Port & startet inkl. Browser
 npm install
-npm run dev      # Lokaler Entwicklungsserver
+npm run dev      # Direkter Vite-Dev-Server
 npm run build    # Produktions-Build nach dist/
 npm test         # Unit-Tests (Node Test Runner)
 ```
 
 ## Status
-**Phase 1 (P1) abgeschlossen** — Grundgerüst, Seed-Generator (`50×50`), `16×16`-Chunked `InstancedMesh`-Renderer, FPS-Steuerung und Fog-of-War-Minimap sind implementiert und verifiziert. Nächster Schritt: **Phase 2 (Waffen, Wandzerstörung & Querschläger)** (siehe `BUILD_STATUS.md`).
+**Phase 2 (P2) abgeschlossen** — `start.bat` Auto-Launcher, datengetriebenes Waffensystem (`Laserkeule`, `Pistole`, `MG`, `Laser`, `Railgun`-Definition), Wand-HP/Zerstörung mit Rissen & Trümmern sowie `3×` Stahlbeton-Querschläger inkl. gestrichelter Reflexions-Vorschau sind implementiert und verifiziert. Nächster Schritt: **Phase 3 (Bots, Spawner, Stereo-Audio & 8-Kerne-Core-Loop)** (siehe `BUILD_STATUS.md`).

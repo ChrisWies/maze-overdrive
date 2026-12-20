@@ -56,6 +56,8 @@ function createDefaultState() {
     hp: maxHp,
     maxHp,
     shield: 0,
+    lastHitTimer: 0,
+    lastHitSource: null,
     globalSpeedScale: getGlobalSpeedScale(),
   };
 }
@@ -248,6 +250,14 @@ export function bindDom(element, callbacks = {}) {
       state.jumpBufferTimer = getBalanceValue('PLAYER_CONFIG.jumpBufferTime', PLAYER_CONFIG.jumpBufferTime);
     }
 
+    if (
+      !e.repeat &&
+      (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4') &&
+      domCallbacks?.onSelectSlot
+    ) {
+      domCallbacks.onSelectSlot(Number(code.slice(5)));
+    }
+
     keys.add(code);
   };
 
@@ -258,6 +268,7 @@ export function bindDom(element, callbacks = {}) {
   const onBlur = () => {
     keys.clear();
     dragging = false;
+    if (domCallbacks?.onFireEnd) domCallbacks.onFireEnd();
   };
 
   const onMouseMove = (e) => {
@@ -273,15 +284,33 @@ export function bindDom(element, callbacks = {}) {
 
   const onMouseDown = (e) => {
     if (domCallbacks?.isPaused && domCallbacks.isPaused()) return;
-    if (e.button === 0 || e.button === 2) {
+    if (e.button === 0) {
+      if (domCallbacks?.onFireStart) domCallbacks.onFireStart();
+    } else if (e.button === 2) {
       dragging = true;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
     }
   };
 
-  const onMouseUp = () => {
-    dragging = false;
+  const onMouseUp = (e) => {
+    if (e.button === 0) {
+      if (domCallbacks?.onFireEnd) domCallbacks.onFireEnd();
+    } else if (e.button === 2) {
+      dragging = false;
+    }
+  };
+
+  const onWheel = (e) => {
+    if (isTypingTarget(e.target)) return;
+    if (domCallbacks?.isPaused && domCallbacks.isPaused()) return;
+    if (domCallbacks?.onCycleWeapon && e.deltaY !== 0) {
+      domCallbacks.onCycleWeapon(Math.sign(e.deltaY));
+    }
+  };
+
+  const onContextMenu = (e) => {
+    e.preventDefault();
   };
 
   const onPointerLockChange = () => {
@@ -293,8 +322,10 @@ export function bindDom(element, callbacks = {}) {
   window.addEventListener('keyup', onKeyUp, { signal });
   window.addEventListener('blur', onBlur, { signal });
   window.addEventListener('mousemove', onMouseMove, { signal });
+  window.addEventListener('wheel', onWheel, { signal, passive: true });
   if (domEl) {
     domEl.addEventListener('mousedown', onMouseDown, { signal });
+    domEl.addEventListener('contextmenu', onContextMenu, { signal });
   }
   window.addEventListener('mouseup', onMouseUp, { signal });
   document.addEventListener('pointerlockchange', onPointerLockChange, { signal });
@@ -491,6 +522,12 @@ export function update(dt, ctx = {}) {
     state.bobOffset *= Math.max(0, 1 - 12 * clampedDt);
   }
 
+  // Decay hit vignette timer
+  if (state.lastHitTimer > 0) {
+    state.lastHitTimer = Math.max(0, state.lastHitTimer - clampedDt);
+    if (state.lastHitTimer === 0) state.lastHitSource = null;
+  }
+
   return state;
 }
 
@@ -513,6 +550,46 @@ export function resolveEntityCollisions(entities = []) {
     ent.x -= nx * push;
     ent.z -= nz * push;
   }
+}
+
+export function applyDamage(amount, meta = {}) {
+  const dmg = Math.max(0, Number(amount) || 0);
+  if (dmg <= 0) return { applied: 0, hp: state.hp, shield: state.shield };
+
+  let rem = dmg;
+  if (state.shield > 0) {
+    const absorbed = Math.min(state.shield, rem);
+    state.shield -= absorbed;
+    rem -= absorbed;
+  }
+  state.hp = Math.max(0, state.hp - rem);
+  state.lastHitTimer = getBalanceValue('WEAPONS_CONFIG.hitFlashDuration', 0.35);
+  state.lastHitSource = meta.source || 'damage';
+  return { applied: dmg, hp: state.hp, shield: state.shield, zeroHp: state.hp <= 0 };
+}
+
+export function resetHp() {
+  state.hp = state.maxHp;
+  state.lastHitTimer = 0;
+  state.lastHitSource = null;
+  return state.hp;
+}
+
+/** Exact Three.js YXZ camera aim ray matching syncCamera() */
+export function getAimRay() {
+  const cosPitch = Math.cos(state.pitch);
+  return {
+    origin: {
+      x: state.x,
+      y: state.y + state.eyeHeight + state.bobOffset,
+      z: state.z,
+    },
+    dir: {
+      x: -Math.sin(state.yaw) * cosPitch,
+      y: Math.sin(state.pitch),
+      z: -Math.cos(state.yaw) * cosPitch,
+    },
+  };
 }
 
 export function syncCamera(camera) {

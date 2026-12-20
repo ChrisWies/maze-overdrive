@@ -10,6 +10,7 @@ import {
   WORLDS,
   MAZE_GEN_CONFIG,
   FLOOR_COLORS,
+  UNBREAKABLE_HP_SENTINEL,
   getBalanceValue,
   getWallMaxHp,
   gridToWorldCenter,
@@ -973,6 +974,122 @@ export function setCell(floorIdx, gx, gz, type, levelData = currentLevel) {
 
 export function isWalkable(floorIdx, gx, gz, levelData = currentLevel) {
   return getCell(floorIdx, gx, gz, levelData) === TILE.EMPTY;
+}
+
+export function getCellHp(floorIdx, gx, gz, levelData = currentLevel) {
+  if (!levelData) return { tileType: TILE.CONCRETE, hp: UNBREAKABLE_HP_SENTINEL, maxHp: UNBREAKABLE_HP_SENTINEL, ratio: 1 };
+  const floor = levelData.floors[floorIdx];
+  if (!floor || !inBounds(floor.w, floor.h, gx, gz)) {
+    return { tileType: TILE.CONCRETE, hp: UNBREAKABLE_HP_SENTINEL, maxHp: UNBREAKABLE_HP_SENTINEL, ratio: 1 };
+  }
+  const i = idxOf(floor.w, gx, gz);
+  const tileType = floor.cells[i];
+  const hp = floor.hp[i];
+  const maxHp = floor.maxHp[i];
+  const ratio = maxHp >= UNBREAKABLE_HP_SENTINEL || maxHp === 0 ? 1 : Math.max(0, Math.min(1, hp / maxHp));
+  return { tileType, hp, maxHp, ratio };
+}
+
+/**
+ * Apply damage to a grid cell. Respects indestructible steel-concrete/perimeter
+ * and crate-only-by-Laserkeule rules.
+ */
+export function damageCell(floorIdx, gx, gz, amount, opts = {}, levelData = currentLevel) {
+  if (!levelData) return { hit: false, damaged: false, destroyed: false };
+  const floor = levelData.floors[floorIdx];
+  if (!floor || !inBounds(floor.w, floor.h, gx, gz)) {
+    return { hit: false, damaged: false, destroyed: false };
+  }
+  const i = idxOf(floor.w, gx, gz);
+  const tileType = floor.cells[i];
+  if (tileType === TILE.EMPTY) {
+    return { hit: false, damaged: false, destroyed: false };
+  }
+
+  const hp = floor.hp[i];
+  const maxHp = floor.maxHp[i];
+  const isPerimeter = gx === 0 || gz === 0 || gx === floor.w - 1 || gz === floor.h - 1;
+  if (isPerimeter || tileType === TILE.CONCRETE || maxHp >= UNBREAKABLE_HP_SENTINEL) {
+    return {
+      hit: true,
+      damaged: false,
+      destroyed: false,
+      immuneReason: 'indestructible',
+      tileType,
+      hp,
+      maxHp,
+      ratio: 1,
+      gx,
+      gz,
+      floorIdx,
+    };
+  }
+
+  if (tileType === TILE.CRATE && !opts.breaksCrates) {
+    return {
+      hit: true,
+      damaged: false,
+      destroyed: false,
+      immuneReason: 'club_only',
+      tileType,
+      hp,
+      maxHp,
+      ratio: maxHp > 0 ? hp / maxHp : 1,
+      gx,
+      gz,
+      floorIdx,
+    };
+  }
+
+  if (!amount || amount <= 0) {
+    return {
+      hit: true,
+      damaged: false,
+      destroyed: false,
+      immuneReason: 'zero_damage',
+      tileType,
+      hp,
+      maxHp,
+      ratio: maxHp > 0 ? hp / maxHp : 1,
+      gx,
+      gz,
+      floorIdx,
+    };
+  }
+
+  const nextHp = Math.max(0, hp - amount);
+  floor.hp[i] = nextHp;
+  if (nextHp > 0) {
+    return {
+      hit: true,
+      damaged: true,
+      destroyed: false,
+      tileType,
+      hp: nextHp,
+      maxHp,
+      ratio: maxHp > 0 ? nextHp / maxHp : 0,
+      gx,
+      gz,
+      floorIdx,
+    };
+  }
+
+  const prevTileType = tileType;
+  const dirtyChunk = setCell(floorIdx, gx, gz, TILE.EMPTY, levelData);
+  return {
+    hit: true,
+    damaged: true,
+    destroyed: true,
+    prevTileType,
+    tileType: TILE.EMPTY,
+    hp: 0,
+    maxHp,
+    ratio: 0,
+    gx,
+    gz,
+    floorIdx,
+    dirtyChunk,
+  };
 }
 
 function serializeLevel(levelData) {

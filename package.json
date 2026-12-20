@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "start": "node scripts/start-dev.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",

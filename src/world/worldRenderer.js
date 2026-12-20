@@ -13,6 +13,7 @@ import {
   WORLDS,
   PLAYER_CONFIG,
   RENDER_CONFIG,
+  WEAPONS_CONFIG,
   UNBREAKABLE_HP_SENTINEL,
   getBalanceValue,
 } from '../config/balanceConfig.js';
@@ -39,6 +40,21 @@ let sharedTextures = [];
 let floorsChunks = [];
 const dirtyChunks = new Set();
 
+// P2 FX resources
+const crackOverlays = new Map(); // "floorIdx:gx,gz" -> THREE.Mesh
+let particleMesh = null;
+let particles = [];
+let particleCursor = 0;
+let tracerMesh = null;
+let laserBeamMesh = null;
+let laserImpactMesh = null;
+let ricochetLine = null;
+let ricochetMarkers = null;
+let viewmodelRoot = null;
+let viewmodelGroups = {};
+let muzzleFlashMesh = null;
+let fxTime = 0;
+
 const renderStats = {
   drawCalls: 0,
   triangles: 0,
@@ -49,6 +65,23 @@ const renderStats = {
 
 const tempMatrix = new THREE.Matrix4();
 const tempColor = new THREE.Color();
+const tempVecA = new THREE.Vector3();
+const tempVecB = new THREE.Vector3();
+const tempVecC = new THREE.Vector3();
+const tempQuat = new THREE.Quaternion();
+const tempScale = new THREE.Vector3();
+const upAxis = new THREE.Vector3(0, 1, 0);
+const zAxis = new THREE.Vector3(0, 0, 1);
+
+const DEBRIS_COLORS = {
+  [TILE.CONCRETE]: 0x8b99a8,
+  [TILE.SOFT]: 0xc9ab80,
+  [TILE.BRICK]: 0xb45a46,
+  [TILE.BASALT]: 0x3f4654,
+  [TILE.MAGNET]: 0x3f96b3,
+  [TILE.HALF]: 0xd9a441,
+  [TILE.CRATE]: 0x9c6e3b,
+};
 
 function chunkKey(cx, cz) {
   return `${cx},${cz}`;
@@ -339,6 +372,49 @@ function createProceduralTextures() {
   return textures;
 }
 
+function createCrackTexture(stage) {
+  const size = RENDER_CONFIG.textureSize;
+  const rng = makeRng(1200 + stage * 97);
+  const c = makeCanvas(size);
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+
+  const branches = stage === 1 ? 3 : stage === 2 ? 6 : 10;
+  ctx.strokeStyle = stage === 3 ? 'rgba(10, 10, 12, 0.92)' : 'rgba(14, 14, 18, 0.78)';
+  ctx.lineWidth = stage === 1 ? 2.2 : stage === 2 ? 3.2 : 4.2;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const cx = size * 0.5 + (rng() - 0.5) * 18;
+  const cy = size * 0.5 + (rng() - 0.5) * 18;
+  for (let b = 0; b < branches; b++) {
+    let x = cx;
+    let y = cy;
+    let angle = (b / branches) * Math.PI * 2 + (rng() - 0.5) * 0.65;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    const segs = 3 + stage;
+    for (let s = 0; s < segs; s++) {
+      const len = (size * 0.12) + rng() * (size * 0.14);
+      angle += (rng() - 0.5) * 0.95;
+      x += Math.cos(angle) * len;
+      y += Math.sin(angle) * len;
+      ctx.lineTo(x, y);
+      if (stage >= 2 && rng() < 0.45) {
+        const subA = angle + (rng() < 0.5 ? -0.75 : 0.75);
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(subA) * 14, y + Math.sin(subA) * 14);
+        ctx.moveTo(x, y);
+      }
+    }
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  sharedTextures.push(tex);
+  return tex;
+}
+
 function initSharedAssets() {
   if (sharedGeometries && sharedMaterials) return;
   const cs = WORLD_METRICS.cellSize;
@@ -350,9 +426,13 @@ function initSharedAssets() {
     fullWall: new THREE.BoxGeometry(cs, wh, cs),
     halfWall: new THREE.BoxGeometry(cs, hh, cs),
     crate: new THREE.BoxGeometry(cr, cr, cr),
+    crackFull: new THREE.BoxGeometry(cs + 0.03, wh + 0.01, cs + 0.03),
+    crackHalf: new THREE.BoxGeometry(cs + 0.03, hh + 0.01, cs + 0.03),
+    crackCrate: new THREE.BoxGeometry(cr + 0.03, cr + 0.03, cr + 0.03),
   };
 
   const tex = createProceduralTextures();
+  const crackTex = [createCrackTexture(1), createCrackTexture(2), createCrackTexture(3)];
   // Use white base color on wall materials so InstancedMesh instanceColor drives damage darkening
   sharedMaterials = {
     [TILE.CONCRETE]: new THREE.MeshLambertMaterial({ map: tex.concrete, color: 0xffffff }),
@@ -362,6 +442,16 @@ function initSharedAssets() {
     [TILE.MAGNET]: new THREE.MeshLambertMaterial({ map: tex.magnet, color: 0xffffff }),
     [TILE.HALF]: new THREE.MeshLambertMaterial({ map: tex.half, color: 0xffffff }),
     [TILE.CRATE]: new THREE.MeshLambertMaterial({ map: tex.crate, color: 0xffffff }),
+    cracks: crackTex.map(
+      (t) =>
+        new THREE.MeshBasicMaterial({
+          map: t,
+          transparent: true,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        }),
+    ),
     floors: FLOOR_COLORS.map(
       (fc) => new THREE.MeshLambertMaterial({ map: tex.floor, color: new THREE.Color(fc.floorHex) }),
     ),
@@ -544,9 +634,483 @@ export function rebuildChunk(floorIdx, cx, cz) {
   });
 }
 
+function cellCrackKey(floorIdx, gx, gz) {
+  return `${floorIdx}:${gx},${gz}`;
+}
+
+export function removeCellCrack(floorIdx, gx, gz) {
+  const key = cellCrackKey(floorIdx, gx, gz);
+  const mesh = crackOverlays.get(key);
+  if (mesh) {
+    if (scene) scene.remove(mesh);
+    crackOverlays.delete(key);
+  }
+}
+
+function clearCracks() {
+  for (const mesh of crackOverlays.values()) {
+    if (scene) scene.remove(mesh);
+  }
+  crackOverlays.clear();
+}
+
+function updateCellCrackOverlay(floorIdx, gx, gz, tileType, hp, maxHp) {
+  if (!scene || !sharedGeometries || !sharedMaterials?.cracks) return;
+  if (!maxHp || maxHp >= UNBREAKABLE_HP_SENTINEL || hp <= 0 || hp >= maxHp) {
+    removeCellCrack(floorIdx, gx, gz);
+    return;
+  }
+  const ratio = hp / maxHp;
+  if (ratio > 0.85) {
+    removeCellCrack(floorIdx, gx, gz);
+    return;
+  }
+  const stage = ratio <= 0.33 ? 2 : ratio <= 0.62 ? 1 : 0;
+  const mat = sharedMaterials.cracks[stage];
+  const key = cellCrackKey(floorIdx, gx, gz);
+  let overlay = crackOverlays.get(key);
+  if (!overlay) {
+    const cs = WORLD_METRICS.cellSize;
+    const floorY = floorIdx * WORLD_METRICS.floorHeight;
+    let geom = sharedGeometries.crackFull;
+    let yCenter = floorY + WORLD_METRICS.wallHeight * 0.5;
+    if (tileType === TILE.HALF) {
+      geom = sharedGeometries.crackHalf;
+      yCenter = floorY + WORLD_METRICS.halfWallHeight * 0.5;
+    } else if (tileType === TILE.CRATE) {
+      geom = sharedGeometries.crackCrate;
+      yCenter = floorY + WORLD_METRICS.crateSize * 0.5;
+    }
+    overlay = new THREE.Mesh(geom, mat);
+    overlay.position.set((gx + 0.5) * cs, yCenter, (gz + 0.5) * cs);
+    overlay.renderOrder = 2;
+    scene.add(overlay);
+    crackOverlays.set(key, overlay);
+  } else {
+    overlay.material = mat;
+  }
+}
+
+function initViewmodel() {
+  viewmodelRoot = new THREE.Group();
+  viewmodelRoot.position.set(0.32, -0.28, -0.52);
+
+  const metalDark = new THREE.MeshLambertMaterial({ color: 0x2a313a });
+  const metalMid = new THREE.MeshLambertMaterial({ color: 0x5c6876 });
+  const metalLight = new THREE.MeshLambertMaterial({ color: 0x8ea0b3 });
+  const wood = new THREE.MeshLambertMaterial({ color: 0x6b4726 });
+  const cyanGlow = new THREE.MeshBasicMaterial({ color: 0x45f2ff });
+  const amberGlow = new THREE.MeshBasicMaterial({ color: 0xffb338 });
+
+  const box = (w, h, d, mat, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    return m;
+  };
+
+  // 1. Laserkeule (melee club)
+  const club = new THREE.Group();
+  club.add(box(0.065, 0.065, 0.28, wood, 0, -0.02, 0.06));
+  club.add(box(0.095, 0.095, 0.14, metalMid, 0, 0.01, -0.11));
+  club.add(box(0.11, 0.11, 0.24, cyanGlow, 0, 0.04, -0.28));
+  club.rotation.set(0.22, -0.18, 0.1);
+  club.visible = false;
+
+  // 2. Pistole
+  const pistol = new THREE.Group();
+  pistol.add(box(0.065, 0.15, 0.085, metalDark, 0, -0.07, 0.08));
+  pistol.add(box(0.07, 0.075, 0.28, metalLight, 0, 0.02, -0.04));
+  pistol.add(box(0.04, 0.03, 0.08, amberGlow, 0, 0.06, -0.1));
+  pistol.visible = false;
+
+  // 3. Maschinengewehr
+  const mg = new THREE.Group();
+  mg.add(box(0.085, 0.16, 0.1, metalDark, 0, -0.08, 0.08));
+  mg.add(box(0.095, 0.095, 0.44, metalMid, 0, 0.01, -0.09));
+  mg.add(box(0.045, 0.045, 0.22, metalDark, 0, 0.02, -0.38));
+  mg.add(box(0.06, 0.14, 0.06, amberGlow, 0, -0.09, -0.12));
+  mg.visible = false;
+
+  // 4. Laser
+  const laser = new THREE.Group();
+  laser.add(box(0.11, 0.11, 0.42, metalDark, 0, 0.0, -0.08));
+  laser.add(box(0.06, 0.06, 0.34, cyanGlow, 0, 0.03, -0.16));
+  laser.add(box(0.13, 0.04, 0.08, metalLight, 0, 0.01, -0.32));
+  laser.add(box(0.07, 0.12, 0.08, metalMid, 0, -0.09, 0.07));
+  laser.visible = false;
+
+  muzzleFlashMesh = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.08, 0),
+    new THREE.MeshBasicMaterial({ color: 0xffe875 }),
+  );
+  muzzleFlashMesh.position.set(0, 0.025, -0.45);
+  muzzleFlashMesh.visible = false;
+
+  viewmodelGroups = { club, pistol, mg, laser };
+  viewmodelRoot.add(club, pistol, mg, laser, muzzleFlashMesh);
+  camera.add(viewmodelRoot);
+}
+
+function initFxSystems() {
+  // Ensure camera is in scene graph so camera-parented weapon viewmodel renders
+  scene.add(camera);
+
+  // Pooled particles (single draw call!)
+  const poolSize = getBalanceValue('WEAPONS_CONFIG.debrisPoolSize', WEAPONS_CONFIG.debrisPoolSize);
+  const pGeom = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+  const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  particleMesh = new THREE.InstancedMesh(pGeom, pMat, poolSize);
+  particleMesh.frustumCulled = false;
+  particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  particles = new Array(poolSize);
+  tempScale.set(0, 0, 0);
+  tempMatrix.makeScale(0, 0, 0);
+  tempColor.setRGB(1, 1, 1);
+  for (let i = 0; i < poolSize; i++) {
+    particles[i] = { active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1, rx: 0, ry: 0 };
+    particleMesh.setMatrixAt(i, tempMatrix);
+    particleMesh.setColorAt(i, tempColor);
+  }
+  particleMesh.instanceMatrix.needsUpdate = true;
+  if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+  scene.add(particleMesh);
+
+  // Pooled glowing tracer bolts (single draw call!)
+  const maxTracers = getBalanceValue('WEAPONS_CONFIG.maxActiveProjectiles', WEAPONS_CONFIG.maxActiveProjectiles);
+  const tGeom = new THREE.BoxGeometry(0.055, 0.055, 1.0);
+  const tMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  tracerMesh = new THREE.InstancedMesh(tGeom, tMat, maxTracers);
+  tracerMesh.frustumCulled = false;
+  tracerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  for (let i = 0; i < maxTracers; i++) {
+    tracerMesh.setMatrixAt(i, tempMatrix);
+    tracerMesh.setColorAt(i, tempColor);
+  }
+  tracerMesh.instanceMatrix.needsUpdate = true;
+  if (tracerMesh.instanceColor) tracerMesh.instanceColor.needsUpdate = true;
+  scene.add(tracerMesh);
+
+  // Continuous cyan laser beam + impact glow sphere
+  const lGeom = new THREE.CylinderGeometry(0.032, 0.032, 1.0, 6);
+  const lMat = new THREE.MeshBasicMaterial({ color: 0x36f5ff, transparent: true, opacity: 0.9 });
+  laserBeamMesh = new THREE.Mesh(lGeom, lMat);
+  laserBeamMesh.visible = false;
+  laserBeamMesh.frustumCulled = false;
+  scene.add(laserBeamMesh);
+
+  laserImpactMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.14, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0x99fbff }),
+  );
+  laserImpactMesh.visible = false;
+  scene.add(laserImpactMesh);
+
+  // Dashed ricochet preview line + bounce point markers
+  const maxVerts = 12;
+  const rGeom = new THREE.BufferGeometry();
+  rGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(maxVerts * 3), 3));
+  rGeom.setDrawRange(0, 0);
+  const rMat = new THREE.LineDashedMaterial({
+    color: 0x6be8ff,
+    dashSize: 0.45,
+    gapSize: 0.28,
+    transparent: true,
+    opacity: 0.88,
+  });
+  ricochetLine = new THREE.Line(rGeom, rMat);
+  ricochetLine.visible = false;
+  ricochetLine.frustumCulled = false;
+  scene.add(ricochetLine);
+
+  const mGeom = new THREE.OctahedronGeometry(0.1, 0);
+  const mMat = new THREE.MeshBasicMaterial({ color: 0xffe066 });
+  ricochetMarkers = new THREE.InstancedMesh(mGeom, mMat, 6);
+  ricochetMarkers.visible = false;
+  ricochetMarkers.frustumCulled = false;
+  scene.add(ricochetMarkers);
+
+  initViewmodel();
+}
+
+export function spawnDebris(point, tileType, count = 8, explode = false) {
+  if (!particleMesh || !point) return;
+  const baseHex = DEBRIS_COLORS[tileType] ?? 0xaaaaaa;
+  const floorY = Math.floor(point.y / WORLD_METRICS.floorHeight) * WORLD_METRICS.floorHeight;
+
+  for (let i = 0; i < count; i++) {
+    const slot = particleCursor;
+    const p = particles[slot];
+    particleCursor = (particleCursor + 1) % particles.length;
+    const speed = explode ? 2.4 + Math.random() * 5.2 : 1.5 + Math.random() * 3.0;
+    const theta = Math.random() * Math.PI * 2;
+    p.active = true;
+    p.x = point.x + (Math.random() - 0.5) * (explode ? 1.1 : 0.25);
+    p.y = Math.max(floorY + 0.08, point.y + (Math.random() - 0.5) * (explode ? 1.4 : 0.25));
+    p.z = point.z + (Math.random() - 0.5) * (explode ? 1.1 : 0.25);
+    p.vx = Math.cos(theta) * speed;
+    p.vy = (explode ? 2.0 : 1.4) + Math.random() * (explode ? 4.2 : 2.6);
+    p.vz = Math.sin(theta) * speed;
+    p.life = 0;
+    p.maxLife = explode ? 0.65 + Math.random() * 0.45 : 0.35 + Math.random() * 0.25;
+    p.size = explode ? 0.9 + Math.random() * 1.1 : 0.45 + Math.random() * 0.5;
+    p.floorY = floorY;
+    p.rx = Math.random() * Math.PI;
+    p.ry = Math.random() * Math.PI;
+
+    tempColor.setHex(baseHex).multiplyScalar(0.75 + Math.random() * 0.4);
+    particleMesh.setColorAt(slot, tempColor);
+  }
+  if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+}
+
+export function spawnSparks(point, normal, colorHex = '#ffe047', count = 6) {
+  if (!particleMesh || !point) return;
+  const nx = normal ? normal.x : 0;
+  const ny = normal ? normal.y : 1;
+  const nz = normal ? normal.z : 0;
+  const floorY = Math.floor(point.y / WORLD_METRICS.floorHeight) * WORLD_METRICS.floorHeight;
+
+  for (let i = 0; i < count; i++) {
+    const slot = particleCursor;
+    const p = particles[slot];
+    particleCursor = (particleCursor + 1) % particles.length;
+    p.active = true;
+    p.x = point.x + nx * 0.05;
+    p.y = Math.max(floorY + 0.04, point.y + ny * 0.05);
+    p.z = point.z + nz * 0.05;
+    p.vx = nx * (2.2 + Math.random() * 2.5) + (Math.random() - 0.5) * 4.5;
+    p.vy = ny * (1.8 + Math.random() * 2.5) + Math.random() * 3.0;
+    p.vz = nz * (2.2 + Math.random() * 2.5) + (Math.random() - 0.5) * 4.5;
+    p.life = 0;
+    p.maxLife = 0.16 + Math.random() * 0.18;
+    p.size = 0.3 + Math.random() * 0.35;
+    p.floorY = floorY;
+    p.rx = 0;
+    p.ry = 0;
+
+    tempColor.set(colorHex || '#ffe047');
+    particleMesh.setColorAt(slot, tempColor);
+  }
+  if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+}
+
+export function applyWeaponEvents(events) {
+  if (!events) return;
+  for (const h of events.wallHits || []) {
+    if (h.tileType !== TILE.EMPTY && h.gx !== undefined && h.gz !== undefined) {
+      if (!h.immuneReason) {
+        updateCellDamage(h.floorIdx ?? 0, h.gx, h.gz);
+        spawnDebris(h.point, h.tileType, 4, false);
+      } else {
+        spawnSparks(h.point, h.normal, h.color || '#ffe047', 4);
+      }
+    } else if (h.point) {
+      spawnSparks(h.point, h.normal, h.color || '#ffe047', 4);
+    }
+  }
+  for (const b of events.concreteBounces || []) {
+    spawnSparks(b.point, b.normal, b.color || '#ffe047', 7);
+  }
+  for (const d of events.wallDestroyed || []) {
+    removeCellCrack(d.floorIdx ?? 0, d.gx, d.gz);
+    if (d.dirtyChunk) {
+      markChunkDirty(d.dirtyChunk.floorIdx, d.dirtyChunk.cx, d.dirtyChunk.cz);
+    }
+    spawnDebris(d.point, d.prevTileType, 18, true);
+  }
+}
+
+function updateParticles(dt) {
+  if (!particleMesh) return;
+  const grav = getBalanceValue('WEAPONS_CONFIG.particleGravity', WEAPONS_CONFIG.particleGravity);
+  let anyChanged = false;
+
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    if (!p.active) continue;
+    anyChanged = true;
+    p.life += dt;
+    if (p.life >= p.maxLife) {
+      p.active = false;
+      tempMatrix.makeScale(0, 0, 0);
+      particleMesh.setMatrixAt(i, tempMatrix);
+      continue;
+    }
+    p.vy -= grav * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.z += p.vz * dt;
+    if (p.y < p.floorY + 0.06) {
+      p.y = p.floorY + 0.06;
+      p.vy *= -0.35;
+      p.vx *= 0.72;
+      p.vz *= 0.72;
+    }
+    p.rx += dt * 4;
+    p.ry += dt * 5;
+    const s = p.size * (1 - p.life / p.maxLife);
+    tempVecA.set(p.x, p.y, p.z);
+    tempScale.set(s, s, s);
+    tempQuat.setFromEuler(new THREE.Euler(p.rx, p.ry, 0));
+    tempMatrix.compose(tempVecA, tempQuat, tempScale);
+    particleMesh.setMatrixAt(i, tempMatrix);
+  }
+  if (anyChanged) {
+    particleMesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+function updateTracers(weaponsState) {
+  if (!tracerMesh) return;
+  const list = weaponsState?.projectiles || [];
+  const cap = tracerMesh.count;
+
+  for (let i = 0; i < cap; i++) {
+    if (i < list.length) {
+      const p = list[i];
+      tempVecA.set(p.prevPos.x, p.prevPos.y, p.prevPos.z);
+      tempVecB.set(p.pos.x, p.pos.y, p.pos.z);
+      const len = Math.max(0.55, Math.min(2.2, tempVecA.distanceTo(tempVecB) * 1.4));
+      tempVecC.set(p.dir.x, p.dir.y, p.dir.z).normalize();
+      tempVecA.copy(tempVecB).addScaledVector(tempVecC, -len * 0.5);
+      tempQuat.setFromUnitVectors(zAxis, tempVecC);
+      tempScale.set(1, 1, len);
+      tempMatrix.compose(tempVecA, tempQuat, tempScale);
+      tracerMesh.setMatrixAt(i, tempMatrix);
+      tempColor.set(p.color || '#ffe047');
+      tracerMesh.setColorAt(i, tempColor);
+    } else {
+      tempMatrix.makeScale(0, 0, 0);
+      tracerMesh.setMatrixAt(i, tempMatrix);
+    }
+  }
+  tracerMesh.instanceMatrix.needsUpdate = true;
+  if (tracerMesh.instanceColor) tracerMesh.instanceColor.needsUpdate = true;
+}
+
+function updateLaserAndPreview(weaponsState) {
+  const beam = weaponsState?.laserBeam;
+  if (laserBeamMesh && laserImpactMesh) {
+    if (beam) {
+      tempVecA.set(beam.start.x, beam.start.y - 0.08, beam.start.z);
+      tempVecB.set(beam.end.x, beam.end.y, beam.end.z);
+      tempVecC.subVectors(tempVecB, tempVecA);
+      const len = tempVecC.length();
+      if (len > 0.05) {
+        laserBeamMesh.visible = true;
+        laserBeamMesh.position.copy(tempVecA).addScaledVector(tempVecC, 0.5);
+        laserBeamMesh.scale.set(1, len, 1);
+        laserBeamMesh.quaternion.setFromUnitVectors(upAxis, tempVecC.normalize());
+        laserImpactMesh.visible = Boolean(beam.hit);
+        laserImpactMesh.position.copy(tempVecB);
+      } else {
+        laserBeamMesh.visible = false;
+        laserImpactMesh.visible = false;
+      }
+    } else {
+      laserBeamMesh.visible = false;
+      laserImpactMesh.visible = false;
+    }
+  }
+
+  const preview = weaponsState?.ricochetPreview;
+  if (ricochetLine && ricochetMarkers) {
+    if (preview && preview.active && preview.segments.length > 0) {
+      const posAttr = ricochetLine.geometry.attributes.position;
+      const arr = posAttr.array;
+      let vIdx = 0;
+
+      // Draw bounce reflection segments (skip segment 0 if directly down camera ray so view stays crisp)
+      const startSeg = preview.segments.length > 1 ? 1 : 0;
+      for (let s = startSeg; s < preview.segments.length && vIdx + 1 < posAttr.count; s++) {
+        const seg = preview.segments[s];
+        if (s === startSeg) {
+          arr[vIdx * 3] = seg.start.x;
+          arr[vIdx * 3 + 1] = seg.start.y;
+          arr[vIdx * 3 + 2] = seg.start.z;
+          vIdx++;
+        }
+        arr[vIdx * 3] = seg.end.x;
+        arr[vIdx * 3 + 1] = seg.end.y;
+        arr[vIdx * 3 + 2] = seg.end.z;
+        vIdx++;
+      }
+
+      if (vIdx >= 2) {
+        posAttr.needsUpdate = true;
+        ricochetLine.geometry.setDrawRange(0, vIdx);
+        // Critical: recompute line distances so LineDashedMaterial draws crisp dashes!
+        ricochetLine.computeLineDistances();
+        ricochetLine.material.color.setHex(preview.selfHitRisk ? 0xff4d5a : 0x6be8ff);
+        ricochetLine.visible = true;
+      } else {
+        ricochetLine.visible = false;
+      }
+
+      const bps = preview.bouncePoints || [];
+      if (bps.length > 0) {
+        for (let i = 0; i < ricochetMarkers.count; i++) {
+          if (i < bps.length) {
+            tempMatrix.makeTranslation(bps[i].x, bps[i].y, bps[i].z);
+          } else {
+            tempMatrix.makeScale(0, 0, 0);
+          }
+          ricochetMarkers.setMatrixAt(i, tempMatrix);
+        }
+        ricochetMarkers.material.color.setHex(preview.selfHitRisk ? 0xff4d5a : 0xffe066);
+        ricochetMarkers.instanceMatrix.needsUpdate = true;
+        ricochetMarkers.visible = true;
+      } else {
+        ricochetMarkers.visible = false;
+      }
+    } else {
+      ricochetLine.visible = false;
+      ricochetMarkers.visible = false;
+    }
+  }
+}
+
+function updateViewmodel(dt, playerState, weaponsState) {
+  if (!viewmodelRoot || !weaponsState) return;
+  const activeId = weaponsState.activeWeaponId || 'pistol';
+  for (const [id, group] of Object.entries(viewmodelGroups)) {
+    group.visible = id === activeId;
+  }
+
+  const moving = playerState && Math.hypot(playerState.vx || 0, playerState.vz || 0) > 0.25 && playerState.grounded;
+  if (moving) fxTime += dt * 9;
+  const bobX = moving ? Math.cos(fxTime * 0.5) * 0.015 : 0;
+  const bobY = moving ? Math.abs(Math.sin(fxTime * 0.5)) * 0.016 : 0;
+  const recoil = weaponsState.recoil || 0;
+  const melee = weaponsState.meleeAnim || 0;
+
+  viewmodelRoot.position.set(
+    0.32 + bobX - (activeId === 'club' ? Math.sin(melee * Math.PI) * 0.28 : 0),
+    -0.28 - bobY + (activeId === 'club' ? Math.sin(melee * Math.PI) * 0.1 : 0),
+    -0.52 + recoil * 0.085 - (activeId === 'club' ? Math.sin(melee * Math.PI) * 0.16 : 0),
+  );
+  viewmodelRoot.rotation.set(
+    recoil * 0.14 - (activeId === 'club' ? Math.sin(melee * Math.PI) * 0.85 : 0),
+    activeId === 'club' ? Math.sin(melee * Math.PI) * 0.7 : 0,
+    activeId === 'club' ? Math.sin(melee * Math.PI) * 0.5 : 0,
+  );
+
+  if (muzzleFlashMesh) {
+    const showFlash = (weaponsState.muzzleFlash || 0) > 0 && activeId !== 'club' && activeId !== 'laser';
+    muzzleFlashMesh.visible = showFlash;
+    if (showFlash) {
+      muzzleFlashMesh.rotation.z += dt * 30;
+      const s = 0.8 + Math.random() * 0.6;
+      muzzleFlashMesh.scale.set(s, s, s);
+      muzzleFlashMesh.position.z = activeId === 'mg' ? -0.56 : -0.35;
+    }
+  }
+}
+
 export function rebuildLevel(levelData) {
   levelRef = levelData;
   if (!scene) return;
+  clearCracks();
   clearAllChunks();
 
   activeWorldPreset = WORLDS[levelData.worldId] || WORLDS[1];
@@ -597,6 +1161,7 @@ export function updateCellDamage(floorIdx, gx, gz) {
   getDamageColor(floor.hp[cellIdx], floor.maxHp[cellIdx], tempColor);
   mesh.setColorAt(info.instanceId, tempColor);
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  updateCellCrackOverlay(floorIdx, gx, gz, info.tileType, floor.hp[cellIdx], floor.maxHp[cellIdx]);
 }
 
 export function setVisualMode(mode = 'normal') {
@@ -690,6 +1255,7 @@ export function init(containerEl, levelData) {
       1.3,
     );
     scene.add(hemi, dir1, dir2, playerLight);
+    initFxSystems();
 
     window.addEventListener('resize', handleResize);
   }
@@ -704,6 +1270,8 @@ export function init(containerEl, levelData) {
 export function update(dt, ctx = {}) {
   if (!renderer || !scene || !camera) return;
 
+  const clampedDt = Math.min(Math.max(dt || 0.016, 0), 0.05);
+
   // Flush queued dirty chunk rebuilds
   if (dirtyChunks.size > 0) {
     const keys = Array.from(dirtyChunks);
@@ -716,7 +1284,7 @@ export function update(dt, ctx = {}) {
   }
 
   // Smooth FOV / fog color transition for time-shift visual hook
-  const lerpAlpha = Math.min(1, Math.max(0.01, (dt || 0.016) * 8));
+  const lerpAlpha = Math.min(1, Math.max(0.01, clampedDt * 8));
   if (Math.abs(currentFov - targetFov) > 0.05) {
     currentFov += (targetFov - currentFov) * lerpAlpha;
     camera.fov = currentFov;
@@ -732,6 +1300,14 @@ export function update(dt, ctx = {}) {
     playerLight.position.set(playerState.x, eyeY + 0.15, playerState.z);
     updateChunkVisibility(playerState.x, playerState.z, playerState.floorIndex ?? 0);
   }
+
+  if (ctx.weaponEvents) {
+    applyWeaponEvents(ctx.weaponEvents);
+  }
+  updateParticles(clampedDt);
+  updateTracers(ctx.weaponsState);
+  updateLaserAndPreview(ctx.weaponsState);
+  updateViewmodel(clampedDt, playerState, ctx.weaponsState);
 
   renderer.render(scene, camera);
   renderStats.drawCalls = renderer.info.render.calls;
@@ -770,13 +1346,47 @@ export function importState(state) {
 
 export function dispose() {
   window.removeEventListener('resize', handleResize);
+  clearCracks();
   clearAllChunks();
+  if (particleMesh) {
+    particleMesh.geometry.dispose();
+    particleMesh.material.dispose();
+    particleMesh.dispose();
+    particleMesh = null;
+  }
+  if (tracerMesh) {
+    tracerMesh.geometry.dispose();
+    tracerMesh.material.dispose();
+    tracerMesh.dispose();
+    tracerMesh = null;
+  }
+  if (laserBeamMesh) {
+    laserBeamMesh.geometry.dispose();
+    laserBeamMesh.material.dispose();
+    laserBeamMesh = null;
+  }
+  if (laserImpactMesh) {
+    laserImpactMesh.geometry.dispose();
+    laserImpactMesh.material.dispose();
+    laserImpactMesh = null;
+  }
+  if (ricochetLine) {
+    ricochetLine.geometry.dispose();
+    ricochetLine.material.dispose();
+    ricochetLine = null;
+  }
+  if (ricochetMarkers) {
+    ricochetMarkers.geometry.dispose();
+    ricochetMarkers.material.dispose();
+    ricochetMarkers.dispose();
+    ricochetMarkers = null;
+  }
   if (sharedGeometries) {
     Object.values(sharedGeometries).forEach((g) => g.dispose());
     sharedGeometries = null;
   }
   if (sharedMaterials) {
-    for (const [k, v] of Object.entries(sharedMaterials)) {
+    for (const v of Object.values(sharedMaterials)) {
       if (Array.isArray(v)) v.forEach((m) => m.dispose());
       else if (v && typeof v.dispose === 'function') v.dispose();
     }
@@ -793,4 +1403,7 @@ export function dispose() {
   scene = null;
   camera = null;
   playerLight = null;
+  viewmodelRoot = null;
+  viewmodelGroups = {};
+  muzzleFlashMesh = null;
 }

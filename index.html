@@ -3,18 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MazeOverdrive — Phase 1</title>
+    <title>MazeOverdrive — Phase 2</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b1017'/%3E%3Cpath d='M6 6h20v20H6z' fill='none' stroke='%2352e5ff' stroke-width='2.5'/%3E%3Cpath d='M12 6v14h8v-8h-4' fill='none' stroke='%237fa4c4' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%2352e5ff'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./src/styles/main.css" />
   </head>
   <body>
     <div id="game-canvas-host" aria-label="3D-Labyrinth-Ansicht"></div>
 
+    <div id="hit-vignette" aria-hidden="true"></div>
     <div id="crosshair" aria-hidden="true"></div>
+    <div id="target-info" aria-live="off"></div>
+    <div id="hud-toast" role="status" aria-live="polite"></div>
 
     <!-- Top-Left Telemetry Strip -->
     <aside id="hud-telemetry" class="hud-panel" aria-live="off">
-      <div class="hud-title">MAZEOVERDRIVE <span class="badge-p1">P1</span></div>
+      <div class="hud-title">MAZEOVERDRIVE <span class="badge-p1">P2</span></div>
       <div class="telemetry-grid">
         <span class="label">FPS</span><span id="stat-fps" class="val">--</span>
         <span class="label">Frame</span><span id="stat-frame" class="val">-- ms</span>
@@ -25,9 +28,47 @@
         <span class="label">Pos</span><span id="stat-pos" class="val">0, 0</span>
         <span class="label">Status</span><span id="stat-stance" class="val">STEHEND</span>
         <span class="label">Erkundet</span><span id="stat-explored" class="val">0%</span>
+        <span class="label">Zerstört</span><span id="stat-destroyed" class="val">0</span>
+        <span class="label">Abpraller</span><span id="stat-ricochets" class="val">0</span>
       </div>
-      <div class="hud-hint">ESC: Menü &middot; Tab: Karte &middot; C/Strg: Ducken</div>
+      <div class="hud-hint">LMB: Feuern &middot; 1–4/Rad: Waffe &middot; Tab: Karte &middot; ESC: Menü</div>
     </aside>
+
+    <!-- Bottom-Left Vitality HUD -->
+    <aside id="hud-vitality" class="hud-panel" aria-live="off">
+      <div class="vitality-header">
+        <span class="vitality-label">LEBENSPUNKTE</span>
+        <span id="stat-hp" class="vitality-val">100 / 100</span>
+      </div>
+      <div class="hp-track">
+        <div id="hp-bar-fill" class="hp-fill" style="width: 100%"></div>
+      </div>
+    </aside>
+
+    <!-- Bottom-Center Weapon Bar -->
+    <nav id="weapon-bar" class="hud-panel" aria-label="Waffenauswahl">
+      <button type="button" class="weapon-slot" data-slot="1" data-weapon="club">
+        <span class="slot-key">1</span>
+        <span class="slot-name">Laserkeule</span>
+        <span class="slot-ammo" id="ammo-club">&infin;</span>
+      </button>
+      <button type="button" class="weapon-slot is-active" data-slot="2" data-weapon="pistol">
+        <span class="slot-key">2</span>
+        <span class="slot-name">Pistole</span>
+        <span class="slot-ammo" id="ammo-pistol">48</span>
+      </button>
+      <button type="button" class="weapon-slot" data-slot="3" data-weapon="mg">
+        <span class="slot-key">3</span>
+        <span class="slot-name">MG</span>
+        <span class="slot-ammo" id="ammo-mg">150</span>
+      </button>
+      <button type="button" class="weapon-slot" data-slot="4" data-weapon="laser">
+        <span class="slot-key">4</span>
+        <span class="slot-name">Laser</span>
+        <span class="slot-ammo" id="ammo-laser">150</span>
+      </button>
+      <div id="ricochet-badge" class="ricochet-badge">RICOCHET 3&times;</div>
+    </nav>
 
     <!-- Top-Right Minimap Panel -->
     <aside id="minimap-panel" class="hud-panel">
@@ -63,12 +104,12 @@
     <!-- Start / Pause Menu Overlay -->
     <div id="menu-overlay" class="modal-backdrop is-open">
       <div class="menu-card">
-        <div class="menu-kicker">3D-VOXEL-LABYRINTH-SHOOTER &middot; PHASE 1</div>
+        <div class="menu-kicker">3D-VOXEL-LABYRINTH-SHOOTER &middot; PHASE 2</div>
         <h1>MazeOverdrive</h1>
         <p class="menu-desc">
-          Grundgerüst: Deterministischer Seed-Generator (50&times;50), 16&times;16-Chunked
-          <code>InstancedMesh</code>-Renderer, FPS-Steuerung mit Ducken/Springen und
-          Fog-of-War-Minimap.
+          Waffen &amp; Zerstörung: <code>Laserkeule</code> (Kisten), <code>Pistole</code> &amp;
+          <code>MG</code> (3&times; Beton-Querschläger + Vorschau), <code>Laser</code>,
+          Wand-HP mit Rissen &amp; Trümmern.
         </p>
 
         <div class="seed-row">
@@ -84,7 +125,9 @@
 
         <div class="controls-grid">
           <div><kbd>WASD</kbd> / <kbd>↑↓←→</kbd></div><div>Laufen</div>
-          <div><kbd>Maus</kbd> / <kbd>Q</kbd><kbd>E</kbd></div><div>Umsehen (Ziehen ohne Lock)</div>
+          <div><kbd>LMB</kbd></div><div>Schießen / Laserkeule schlagen</div>
+          <div><kbd>1</kbd>–<kbd>4</kbd> / <kbd>Mausrad</kbd></div><div>Waffe wechseln</div>
+          <div><kbd>Maus</kbd> / <kbd>RMB</kbd> / <kbd>Q</kbd><kbd>E</kbd></div><div>Umsehen (Lock oder Rechtsklick ziehen)</div>
           <div><kbd>Leertaste</kbd></div><div>Springen (über Deckung)</div>
           <div><kbd>C</kbd> / <kbd>Strg</kbd></div><div>Ducken (Umschalten / Halten)</div>
           <div><kbd>Tab</kbd> / <kbd>M</kbd></div><div>Gesamtkarte öffnen/schließen</div>
