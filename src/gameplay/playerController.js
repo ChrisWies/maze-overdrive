@@ -1,0 +1,550 @@
+/**
+ * MazeOverdrive — FPS Player Controller & Collision Physics
+ * Core physics are pure JS (no DOM/Three.js imports) so Node tests run directly.
+ * Uses Three.js camera forward convention: (-sin(yaw), 0, -cos(yaw)).
+ */
+
+import {
+  TILE,
+  WORLD_METRICS,
+  PLAYER_CONFIG,
+  FULL_WALL_TILES,
+  getBalanceValue,
+  getGlobalSpeedScale,
+  setGlobalSpeedScale,
+} from '../config/balanceConfig.js';
+
+const PITCH_LIMIT = Math.PI * 0.48;
+const MAX_DT = 0.05;
+
+let levelRef = null;
+let state = createDefaultState();
+
+// Input state (populated by bindDom or direct test injection)
+const keys = new Set();
+let pointerLocked = false;
+let dragging = false;
+let lastMouseX = 0;
+let lastMouseY = 0;
+let domEl = null;
+let domCallbacks = null;
+let boundAbort = null;
+
+function createDefaultState() {
+  const standEye = getBalanceValue('PLAYER_CONFIG.standEyeHeight', PLAYER_CONFIG.standEyeHeight);
+  const standH = getBalanceValue('PLAYER_CONFIG.standHeight', PLAYER_CONFIG.standHeight);
+  const maxHp = getBalanceValue('PLAYER_CONFIG.maxHp', PLAYER_CONFIG.maxHp);
+  return {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: 0,
+    pitch: 0,
+    floorIndex: 0,
+    grounded: true,
+    crouched: false,
+    crouchToggle: false,
+    eyeHeight: standEye,
+    currentHeight: standH,
+    bobPhase: 0,
+    bobOffset: 0,
+    coyoteTimer: 0,
+    jumpBufferTimer: 0,
+    hp: maxHp,
+    maxHp,
+    shield: 0,
+    globalSpeedScale: getGlobalSpeedScale(),
+  };
+}
+
+function getFloor(floorIdx) {
+  return levelRef?.floors?.[floorIdx] ?? null;
+}
+
+function getCellAt(floor, gx, gz) {
+  if (!floor || gx < 0 || gz < 0 || gx >= floor.w || gz >= floor.h) {
+    return TILE.CONCRETE;
+  }
+  return floor.cells[gz * floor.w + gx];
+}
+
+function getCellBox(tileType, gx, gz, floorY) {
+  const cs = WORLD_METRICS.cellSize;
+  if (tileType === TILE.EMPTY) return null;
+  if (FULL_WALL_TILES.has(tileType)) {
+    return {
+      minX: gx * cs,
+      maxX: (gx + 1) * cs,
+      minZ: gz * cs,
+      maxZ: (gz + 1) * cs,
+      topY: floorY + WORLD_METRICS.wallHeight,
+      isFullWall: true,
+    };
+  }
+  if (tileType === TILE.HALF) {
+    return {
+      minX: gx * cs,
+      maxX: (gx + 1) * cs,
+      minZ: gz * cs,
+      maxZ: (gz + 1) * cs,
+      topY: floorY + WORLD_METRICS.halfWallHeight,
+      isFullWall: false,
+    };
+  }
+  if (tileType === TILE.CRATE) {
+    const cr = WORLD_METRICS.crateSize;
+    const pad = (cs - cr) * 0.5;
+    return {
+      minX: gx * cs + pad,
+      maxX: (gx + 1) * cs - pad,
+      minZ: gz * cs + pad,
+      maxZ: (gz + 1) * cs - pad,
+      topY: floorY + cr,
+      isFullWall: false,
+    };
+  }
+  return null;
+}
+
+function resolveCircleVsBox(px, pz, radius, box) {
+  const closestX = Math.max(box.minX, Math.min(box.maxX, px));
+  const closestZ = Math.max(box.minZ, Math.min(box.maxZ, pz));
+  const dx = px - closestX;
+  const dz = pz - closestZ;
+  const distSq = dx * dx + dz * dz;
+
+  if (distSq >= radius * radius) return null;
+
+  if (distSq > 1e-8) {
+    const dist = Math.sqrt(distSq);
+    const nx = dx / dist;
+    const nz = dz / dist;
+    const push = radius - dist;
+    return { x: px + nx * push, z: pz + nz * push, nx, nz };
+  }
+
+  // Center sits inside the box: eject along shallowest axis
+  const left = px - box.minX;
+  const right = box.maxX - px;
+  const top = pz - box.minZ;
+  const bottom = box.maxZ - pz;
+  const minPen = Math.min(left, right, top, bottom);
+  if (minPen === left) return { x: box.minX - radius, z: pz, nx: -1, nz: 0 };
+  if (minPen === right) return { x: box.maxX + radius, z: pz, nx: 1, nz: 0 };
+  if (minPen === top) return { x: px, z: box.minZ - radius, nx: 0, nz: -1 };
+  return { x: px, z: box.maxZ + radius, nx: 0, nz: 1 };
+}
+
+function resolveHorizontalCollisions(floor, floorY, radius, stepUpTolerance) {
+  const cs = WORLD_METRICS.cellSize;
+  for (let pass = 0; pass < 2; pass++) {
+    const cgx = Math.floor(state.x / cs);
+    const cgz = Math.floor(state.z / cs);
+    for (let gz = cgz - 1; gz <= cgz + 1; gz++) {
+      for (let gx = cgx - 1; gx <= cgx + 1; gx++) {
+        const tileType = getCellAt(floor, gx, gz);
+        if (tileType === TILE.EMPTY) continue;
+        const box = getCellBox(tileType, gx, gz, floorY);
+        if (!box) continue;
+        // Player clears half-walls & crates horizontally once feet are high enough
+        if (!box.isFullWall && state.y >= box.topY - stepUpTolerance) continue;
+
+        const res = resolveCircleVsBox(state.x, state.z, radius, box);
+        if (!res) continue;
+        state.x = res.x;
+        state.z = res.z;
+
+        // Remove velocity component pointing into wall normal for smooth wall sliding
+        const vn = state.vx * res.nx + state.vz * res.nz;
+        if (vn < 0) {
+          state.vx -= vn * res.nx;
+          state.vz -= vn * res.nz;
+        }
+      }
+    }
+  }
+}
+
+function computeSupportY(floor, floorY, radius, stepUpTolerance) {
+  const cs = WORLD_METRICS.cellSize;
+  const cgx = Math.floor(state.x / cs);
+  const cgz = Math.floor(state.z / cs);
+  let supportY = floorY;
+
+  for (let gz = cgz - 1; gz <= cgz + 1; gz++) {
+    for (let gx = cgx - 1; gx <= cgx + 1; gx++) {
+      const tileType = getCellAt(floor, gx, gz);
+      if (tileType !== TILE.HALF && tileType !== TILE.CRATE) continue;
+      const box = getCellBox(tileType, gx, gz, floorY);
+      if (!box) continue;
+      const closestX = Math.max(box.minX, Math.min(box.maxX, state.x));
+      const closestZ = Math.max(box.minZ, Math.min(box.maxZ, state.z));
+      const dx = state.x - closestX;
+      const dz = state.z - closestZ;
+      if (dx * dx + dz * dz < radius * radius && box.topY <= state.y + stepUpTolerance) {
+        if (box.topY > supportY) supportY = box.topY;
+      }
+    }
+  }
+  return supportY;
+}
+
+function canStandUp(floorY, standHeight) {
+  return state.y + standHeight <= floorY + WORLD_METRICS.wallHeight + 1e-4;
+}
+
+function applyLookDelta(dx, dy) {
+  const sens = getBalanceValue('PLAYER_CONFIG.mouseSensitivity', PLAYER_CONFIG.mouseSensitivity);
+  state.yaw -= dx * sens;
+  state.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, state.pitch - dy * sens));
+}
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+export function bindDom(element, callbacks = {}) {
+  unbindDom();
+  domEl = element;
+  domCallbacks = callbacks;
+  boundAbort = new AbortController();
+  const { signal } = boundAbort;
+
+  const onKeyDown = (e) => {
+    if (isTypingTarget(e.target)) return;
+    const code = e.code;
+
+    if (code === 'Tab' || code === 'KeyM') {
+      e.preventDefault();
+      if (!e.repeat && domCallbacks?.onToggleOverview) domCallbacks.onToggleOverview();
+      return;
+    }
+
+    if (code === 'Escape') {
+      if (domCallbacks?.onEscape) domCallbacks.onEscape();
+      return;
+    }
+
+    if (
+      code === 'Space' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowDown' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowRight'
+    ) {
+      e.preventDefault();
+    }
+
+    if (code === 'KeyC' && !e.repeat) {
+      state.crouchToggle = !state.crouchToggle;
+    }
+
+    if (code === 'Space' && !e.repeat) {
+      state.jumpBufferTimer = getBalanceValue('PLAYER_CONFIG.jumpBufferTime', PLAYER_CONFIG.jumpBufferTime);
+    }
+
+    keys.add(code);
+  };
+
+  const onKeyUp = (e) => {
+    keys.delete(e.code);
+  };
+
+  const onBlur = () => {
+    keys.clear();
+    dragging = false;
+  };
+
+  const onMouseMove = (e) => {
+    if (domCallbacks?.isPaused && domCallbacks.isPaused()) return;
+    if (pointerLocked) {
+      applyLookDelta(e.movementX || 0, e.movementY || 0);
+    } else if (dragging) {
+      applyLookDelta(e.clientX - lastMouseX, e.clientY - lastMouseY);
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+    }
+  };
+
+  const onMouseDown = (e) => {
+    if (domCallbacks?.isPaused && domCallbacks.isPaused()) return;
+    if (e.button === 0 || e.button === 2) {
+      dragging = true;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+    }
+  };
+
+  const onMouseUp = () => {
+    dragging = false;
+  };
+
+  const onPointerLockChange = () => {
+    pointerLocked = document.pointerLockElement === domEl;
+    if (domCallbacks?.onPointerLockChange) domCallbacks.onPointerLockChange(pointerLocked);
+  };
+
+  window.addEventListener('keydown', onKeyDown, { signal });
+  window.addEventListener('keyup', onKeyUp, { signal });
+  window.addEventListener('blur', onBlur, { signal });
+  window.addEventListener('mousemove', onMouseMove, { signal });
+  if (domEl) {
+    domEl.addEventListener('mousedown', onMouseDown, { signal });
+  }
+  window.addEventListener('mouseup', onMouseUp, { signal });
+  document.addEventListener('pointerlockchange', onPointerLockChange, { signal });
+}
+
+export function unbindDom() {
+  if (boundAbort) {
+    boundAbort.abort();
+    boundAbort = null;
+  }
+  keys.clear();
+  dragging = false;
+  pointerLocked = false;
+  domEl = null;
+  domCallbacks = null;
+}
+
+export function requestLock() {
+  if (!domEl || typeof domEl.requestPointerLock !== 'function') return;
+  try {
+    const res = domEl.requestPointerLock();
+    if (res && typeof res.catch === 'function') {
+      res.catch(() => {});
+    }
+  } catch {
+    // Graceful fallback when pointer lock is unavailable (e.g. headless browser)
+  }
+}
+
+export function exitLock() {
+  if (typeof document !== 'undefined' && document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+    try {
+      document.exitPointerLock();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+export function isPointerLocked() {
+  return pointerLocked;
+}
+
+export function clearInputs() {
+  keys.clear();
+  dragging = false;
+}
+
+export function setKeyState(code, down) {
+  if (down) keys.add(code);
+  else keys.delete(code);
+}
+
+export function triggerJump() {
+  state.jumpBufferTimer = getBalanceValue('PLAYER_CONFIG.jumpBufferTime', PLAYER_CONFIG.jumpBufferTime);
+}
+
+export function init(levelData, opts = {}) {
+  levelRef = levelData;
+  state = createDefaultState();
+
+  if (opts.globalSpeedScale !== undefined) {
+    state.globalSpeedScale = setGlobalSpeedScale(opts.globalSpeedScale);
+  }
+  if (levelData?.spawn) {
+    state.x = levelData.spawn.x;
+    state.y = levelData.spawn.y ?? 0;
+    state.z = levelData.spawn.z;
+    state.yaw = levelData.spawn.yaw ?? 0;
+    state.floorIndex = levelData.spawn.floorIndex ?? 0;
+  }
+  keys.clear();
+  return getState();
+}
+
+export function update(dt, ctx = {}) {
+  if (!levelRef) return state;
+  if (ctx.paused) return state;
+
+  const clampedDt = Math.min(Math.max(dt || 0, 0), MAX_DT);
+  if (clampedDt === 0) return state;
+
+  state.globalSpeedScale = getGlobalSpeedScale();
+  const effectiveDt = clampedDt * state.globalSpeedScale;
+  const floor = getFloor(state.floorIndex);
+  const floorY = state.floorIndex * WORLD_METRICS.floorHeight;
+
+  const radius = getBalanceValue('PLAYER_CONFIG.radius', PLAYER_CONFIG.radius);
+  const standHeight = getBalanceValue('PLAYER_CONFIG.standHeight', PLAYER_CONFIG.standHeight);
+  const crouchHeight = getBalanceValue('PLAYER_CONFIG.crouchHeight', PLAYER_CONFIG.crouchHeight);
+  const standEye = getBalanceValue('PLAYER_CONFIG.standEyeHeight', PLAYER_CONFIG.standEyeHeight);
+  const crouchEye = getBalanceValue('PLAYER_CONFIG.crouchEyeHeight', PLAYER_CONFIG.crouchEyeHeight);
+  const walkSpeed = getBalanceValue('PLAYER_CONFIG.walkSpeed', PLAYER_CONFIG.walkSpeed);
+  const crouchSpeed = getBalanceValue('PLAYER_CONFIG.crouchSpeed', PLAYER_CONFIG.crouchSpeed);
+  const jumpVelocity = getBalanceValue('PLAYER_CONFIG.jumpVelocity', PLAYER_CONFIG.jumpVelocity);
+  const gravity = getBalanceValue('PLAYER_CONFIG.gravity', PLAYER_CONFIG.gravity);
+  const stepUpTolerance = getBalanceValue('PLAYER_CONFIG.stepUpTolerance', PLAYER_CONFIG.stepUpTolerance);
+  const coyoteTime = getBalanceValue('PLAYER_CONFIG.coyoteTime', PLAYER_CONFIG.coyoteTime);
+  const eyeLerpSpeed = getBalanceValue('PLAYER_CONFIG.eyeLerpSpeed', PLAYER_CONFIG.eyeLerpSpeed);
+  const turnKeySpeed = getBalanceValue('PLAYER_CONFIG.turnKeySpeed', PLAYER_CONFIG.turnKeySpeed);
+  const headBobAmp = getBalanceValue('PLAYER_CONFIG.headBobAmp', PLAYER_CONFIG.headBobAmp);
+  const headBobFreq = getBalanceValue('PLAYER_CONFIG.headBobFreq', PLAYER_CONFIG.headBobFreq);
+
+  const input = ctx.input || null;
+  const pressed = (code) => (input ? Boolean(input[code]) : keys.has(code));
+
+  if (input && input.jump) {
+    state.jumpBufferTimer = getBalanceValue('PLAYER_CONFIG.jumpBufferTime', PLAYER_CONFIG.jumpBufferTime);
+  }
+
+  // Optional Q/E smooth turn fallback
+  const turnLeft = pressed('KeyQ');
+  const turnRight = pressed('KeyE');
+  if (turnLeft && !turnRight) state.yaw += turnKeySpeed * clampedDt;
+  if (turnRight && !turnLeft) state.yaw -= turnKeySpeed * clampedDt;
+
+  // Crouch (Ctrl hold OR C toggle); verify ceiling clearance before standing back up
+  const holdCrouch = pressed('ControlLeft') || pressed('ControlRight');
+  const wantsCrouch = input?.crouch !== undefined ? Boolean(input.crouch) : holdCrouch || state.crouchToggle;
+  if (wantsCrouch) {
+    state.crouched = true;
+  } else if (canStandUp(floorY, standHeight)) {
+    state.crouched = false;
+  }
+
+  state.currentHeight = state.crouched ? crouchHeight : standHeight;
+  const targetEye = state.crouched ? crouchEye : standEye;
+  state.eyeHeight += (targetEye - state.eyeHeight) * Math.min(1, eyeLerpSpeed * clampedDt);
+
+  // Horizontal movement in Three.js yaw basis: forward = (-sin(yaw), -cos(yaw)), right = (cos(yaw), -sin(yaw))
+  let moveF = 0;
+  let moveR = 0;
+  if (pressed('KeyW') || pressed('ArrowUp')) moveF += 1;
+  if (pressed('KeyS') || pressed('ArrowDown')) moveF -= 1;
+  if (pressed('KeyD') || pressed('ArrowRight')) moveR += 1;
+  if (pressed('KeyA') || pressed('ArrowLeft')) moveR -= 1;
+
+  const moveLen = Math.hypot(moveF, moveR);
+  if (moveLen > 0) {
+    moveF /= moveLen;
+    moveR /= moveLen;
+  }
+
+  const speed = state.crouched ? crouchSpeed : walkSpeed;
+  const sinY = Math.sin(state.yaw);
+  const cosY = Math.cos(state.yaw);
+  state.vx = (-sinY * moveF + cosY * moveR) * speed;
+  state.vz = (-cosY * moveF - sinY * moveR) * speed;
+
+  // Move horizontally + resolve wall/half-wall/crate circle-vs-AABB collisions
+  state.x += state.vx * effectiveDt;
+  state.z += state.vz * effectiveDt;
+  resolveHorizontalCollisions(floor, floorY, radius, stepUpTolerance);
+
+  // Jump buffering & coyote time
+  if (state.grounded) state.coyoteTimer = coyoteTime;
+  else state.coyoteTimer = Math.max(0, state.coyoteTimer - clampedDt);
+
+  state.jumpBufferTimer = Math.max(0, state.jumpBufferTimer - clampedDt);
+
+  if (state.jumpBufferTimer > 0 && state.coyoteTimer > 0) {
+    state.vy = jumpVelocity;
+    state.grounded = false;
+    state.coyoteTimer = 0;
+    state.jumpBufferTimer = 0;
+  }
+
+  // Vertical integration + ground/half-wall top support + ceiling clamp
+  state.vy -= gravity * effectiveDt;
+  state.y += state.vy * effectiveDt;
+
+  const ceilingY = floorY + WORLD_METRICS.wallHeight - state.currentHeight;
+  if (state.y > ceilingY) {
+    state.y = ceilingY;
+    if (state.vy > 0) state.vy = 0;
+  }
+
+  const supportY = computeSupportY(floor, floorY, radius, stepUpTolerance);
+  if (state.y <= supportY) {
+    state.y = supportY;
+    state.vy = 0;
+    state.grounded = true;
+  } else {
+    state.grounded = false;
+  }
+
+  // Head bob applies purely to camera rendering offset (never physics y)
+  const horizSpeed = Math.hypot(state.vx, state.vz);
+  if (state.grounded && horizSpeed > 0.2) {
+    state.bobPhase += headBobFreq * (horizSpeed / walkSpeed) * effectiveDt;
+    const amp = state.crouched ? headBobAmp * 0.55 : headBobAmp;
+    state.bobOffset = Math.sin(state.bobPhase) * amp;
+  } else {
+    state.bobOffset *= Math.max(0, 1 - 12 * clampedDt);
+  }
+
+  return state;
+}
+
+/** Cylinder separation hook prepared for P3 bot collisions */
+export function resolveEntityCollisions(entities = []) {
+  const playerRadius = getBalanceValue('PLAYER_CONFIG.radius', PLAYER_CONFIG.radius);
+  for (const ent of entities) {
+    if (!ent || ent.floorIndex !== state.floorIndex) continue;
+    const minDist = playerRadius + (ent.radius ?? 0.4);
+    const dx = state.x - ent.x;
+    const dz = state.z - ent.z;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minDist * minDist || distSq < 1e-8) continue;
+    const dist = Math.sqrt(distSq);
+    const push = (minDist - dist) * 0.5;
+    const nx = dx / dist;
+    const nz = dz / dist;
+    state.x += nx * push;
+    state.z += nz * push;
+    ent.x -= nx * push;
+    ent.z -= nz * push;
+  }
+}
+
+export function syncCamera(camera) {
+  if (!camera) return;
+  camera.position.set(state.x, state.y + state.eyeHeight + state.bobOffset, state.z);
+  camera.rotation.order = 'YXZ';
+  camera.rotation.set(state.pitch, state.yaw, 0);
+}
+
+export function getState() {
+  return { ...state };
+}
+
+export function getStanceLabel() {
+  if (!state.grounded) return 'SPRUNG';
+  if (state.crouched) return 'GEDUCKT';
+  return 'STEHEND';
+}
+
+// Module lifecycle contract
+export function exportState() {
+  return { ...state };
+}
+
+export function importState(saved) {
+  if (!saved || typeof saved !== 'object') return getState();
+  state = {
+    ...createDefaultState(),
+    ...saved,
+  };
+  if (typeof saved.globalSpeedScale === 'number') {
+    state.globalSpeedScale = setGlobalSpeedScale(saved.globalSpeedScale);
+  }
+  return getState();
+}
