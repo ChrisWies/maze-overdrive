@@ -15,6 +15,7 @@ import * as items from './gameplay/items.js';
 import * as audio from './audio/audio.js';
 import * as minimap from './ui/minimap.js';
 import * as ui from './ui/ui.js';
+import * as devMode from './tools/devMode.js';
 
 let levelData = null;
 let paused = true;
@@ -47,6 +48,38 @@ function handleToggleMute() {
   const muted = audio.toggleMute();
   ui.syncMuteButtons(muted);
   ui.showToast(muted ? 'Ton stummgeschaltet' : 'Ton aktiviert', false, 1.2);
+}
+
+function handleToggleDevMode(force) {
+  const isOpen = devMode.toggle(force);
+  if (isOpen) {
+    weapons.setFiring(false);
+    playerController.clearInputs();
+    playerController.exitLock();
+  }
+  return isOpen;
+}
+
+function handleToggleCheats() {
+  return devMode.toggleCheats({ playerController, weapons });
+}
+
+function handleRevealMap() {
+  if (!levelData?.floors) return;
+  const { TILE } = balanceConfig;
+  for (const floor of levelData.floors) {
+    floor.explored.fill(1);
+    let walkable = 0;
+    for (let i = 0; i < floor.cells.length; i++) {
+      if (floor.cells[i] === TILE.EMPTY) walkable++;
+    }
+    floor.exploredCount = floor.totalWalkableCount || walkable;
+  }
+  minimap.update(0, {
+    playerState: playerController.getState(),
+    botsState: botManager.getState(),
+    itemsState: items.getState(),
+  });
 }
 
 function handlePlayerHit(dmg, meta = {}) {
@@ -269,13 +302,17 @@ function handleNextLevel() {
 function bindEvents() {
   const domEl = worldRenderer.getDomElement();
   playerController.bindDom(domEl, {
-    isPaused: () => paused || minimap.isOverviewOpen() || items.getState().phase !== 'playing',
+    isPaused: () => paused || devMode.isOpen() || minimap.isOverviewOpen() || items.getState().phase !== 'playing',
     onPointerLockChange: (locked) => {
-      if (!locked && !paused && !minimap.isOverviewOpen() && items.getState().phase === 'playing') {
+      if (!locked && !paused && !devMode.isOpen() && !minimap.isOverviewOpen() && items.getState().phase === 'playing') {
         setPaused(true);
       }
     },
     onEscape: () => {
+      if (devMode.isOpen()) {
+        handleToggleDevMode(false);
+        return;
+      }
       if (items.getState().phase !== 'playing') return;
       if (minimap.isOverviewOpen()) {
         minimap.toggleOverview(false);
@@ -284,7 +321,7 @@ function bindEvents() {
       setPaused(!paused);
     },
     onToggleOverview: () => {
-      if (items.getState().phase !== 'playing') return;
+      if (devMode.isOpen() || items.getState().phase !== 'playing') return;
       weapons.setFiring(false);
       minimap.toggleOverview();
       minimap.update(0, {
@@ -295,7 +332,7 @@ function bindEvents() {
     },
     onFireStart: () => {
       audio.unlock();
-      if (paused || minimap.isOverviewOpen() || items.getState().phase !== 'playing') return;
+      if (paused || devMode.isOpen() || minimap.isOverviewOpen() || items.getState().phase !== 'playing') return;
       playerController.requestLock();
       weapons.setFiring(true);
     },
@@ -303,20 +340,47 @@ function bindEvents() {
       weapons.setFiring(false);
     },
     onSelectSlot: (slot) => {
+      if (devMode.isOpen()) return;
       weapons.selectSlot(slot);
     },
     onCycleWeapon: (delta) => {
+      if (devMode.isOpen()) return;
       weapons.cycleWeapon(delta);
     },
   });
 
-  window.addEventListener('keydown', (e) => {
-    const tag = e.target?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.code === 'KeyN' && !e.repeat) {
-      handleToggleMute();
-    }
-  });
+  const btnDevMenu = document.getElementById('btn-devmode-menu');
+  if (btnDevMenu) {
+    btnDevMenu.addEventListener('click', () => handleToggleDevMode(true));
+  }
+
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if ((e.code === 'F2' || e.key === 'F2') && !e.repeat) {
+        e.preventDefault();
+        handleToggleDevMode();
+        return;
+      }
+      if (
+        e.ctrlKey &&
+        e.altKey &&
+        !e.shiftKey &&
+        (e.code === 'KeyC' || e.key === 'c' || e.key === 'C') &&
+        !e.repeat
+      ) {
+        e.preventDefault();
+        handleToggleCheats();
+        return;
+      }
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'KeyN' && !e.repeat) {
+        handleToggleMute();
+      }
+    },
+    { capture: true },
+  );
 }
 
 function frame(now) {
@@ -331,7 +395,7 @@ function frame(now) {
   telemetryTimer += rawDtMs;
 
   const isStatePlaying = items.getState().phase === 'playing';
-  const activeInputAllowed = !paused && !minimap.isOverviewOpen() && isStatePlaying;
+  const activeInputAllowed = !paused && !devMode.isOpen() && !minimap.isOverviewOpen() && isStatePlaying;
 
   // 1. Player update + footstep sound
   const playerState = playerController.update(dt, { paused: !activeInputAllowed && !playerController.getState().dead });
@@ -504,6 +568,8 @@ function frame(now) {
     overviewOpen: minimap.isOverviewOpen(),
   });
 
+  devMode.update(dt, { botsState: freshBots });
+
   if (telemetryTimer >= 250) {
     currentFrameMs = fpsAccMs / Math.max(1, fpsFrames);
     currentFps = currentFrameMs > 0 ? 1000 / currentFrameMs : 0;
@@ -567,15 +633,56 @@ function boot() {
     },
   });
 
+  devMode.init(document.getElementById('dev-panel'), {
+    playerController,
+    weapons,
+    onOpenChange: (isOpen) => {
+      if (isOpen) {
+        weapons.setFiring(false);
+        playerController.clearInputs();
+        playerController.exitLock();
+      }
+    },
+    onParamChange: () => {
+      botManager.syncAllBotsLiveParams();
+      audio.refreshLiveAudioParams();
+    },
+    onAmmoChange: (weaponId, val) => {
+      const el = document.getElementById(`ammo-${weaponId}`);
+      if (el) el.textContent = String(val);
+    },
+    onCheatChange: (on) => {
+      ui.showToast(
+        on
+          ? 'Cheat-Modus AN (Unverwundbar + Unendlich Munition)'
+          : 'Cheat-Modus AUS (Zustand wiederhergestellt)',
+        on,
+        2.0,
+      );
+    },
+    onRevealMap: handleRevealMap,
+    onLoadLevel3: () => {
+      audio.unlock();
+      loadLevel(mazeGenerator.formatCampaignSeed(activeWorldId, 3), {
+        worldId: activeWorldId,
+        level: 3,
+        difficulty: activeDifficulty,
+        resetRetries: true,
+      });
+    },
+  });
+
   const initialSeed = mazeGenerator.formatCampaignSeed(1, 1);
   loadLevel(initialSeed, { worldId: 1, level: 1, difficulty: 'medium' });
   bindEvents();
   ui.syncMuteButtons(audio.isMuted());
 
   window.__MAZE_OVERDRIVE__ = {
-    version: '0.3.0-p3',
+    version: '0.3.2-p3',
     getState: () => ({
       paused,
+      devOpen: devMode.isOpen(),
+      cheatsActive: devMode.isCheatsActive(),
       overviewOpen: minimap.isOverviewOpen(),
       seed: levelData?.seed,
       worldId: levelData?.worldId,
@@ -597,6 +704,8 @@ function boot() {
     loadLevel,
     setPaused,
     toggleOverview: (force) => minimap.toggleOverview(force),
+    toggleDevMode: handleToggleDevMode,
+    toggleCheats: handleToggleCheats,
     retryLevel: handleRetryLevel,
     nextLevel: handleNextLevel,
     modules: {
@@ -611,6 +720,7 @@ function boot() {
       audio,
       minimap,
       ui,
+      devMode,
     },
   };
 

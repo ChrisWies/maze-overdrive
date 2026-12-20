@@ -84,13 +84,58 @@ function buildEmptyEvents() {
   };
 }
 
+function syncBotLiveParams(bot) {
+  if (!bot) return;
+  const hpMult = Math.max(0.1, Number(getBalanceValue('BOT_AI_CONFIG.botHpMult', 1.0)) || 1.0);
+  const speedMult = Math.max(0.1, Number(getBalanceValue('BOT_AI_CONFIG.botSpeedMult', 1.0)) || 1.0);
+  const dmgMult = Math.max(0.05, Number(getBalanceValue('BOT_AI_CONFIG.botDamageMult', 1.0)) || 1.0);
+  const fireRateMult = Math.max(0.1, Number(getBalanceValue('BOT_AI_CONFIG.botFireRateMult', 1.0)) || 1.0);
+  const burstPauseMult = Math.max(0.1, Number(getBalanceValue('BOT_AI_CONFIG.botBurstPauseMult', 1.0)) || 1.0);
+  const projSpeedMult = Math.max(0.1, Number(getBalanceValue('BOT_AI_CONFIG.botProjectileSpeedMult', 1.0)) || 1.0);
+  const aimDelayMult = Math.max(0.1, Number(getBalanceValue('BOT_AI_CONFIG.botAimDelayMult', 1.0)) || 1.0);
+  const spreadMult = Math.max(0.05, Number(getBalanceValue('BOT_AI_CONFIG.botSpreadMult', 1.0)) || 1.0);
+
+  const prevMaxHp = bot.maxHp || bot.baseMaxHp || 1;
+  const nextMaxHp = Math.max(1, Math.round((bot.baseMaxHp || prevMaxHp) * hpMult));
+  if (bot.alive && nextMaxHp !== prevMaxHp) {
+    const ratio = Math.max(0, Math.min(1, bot.hp / prevMaxHp));
+    bot.maxHp = nextMaxHp;
+    bot.hp = Math.min(nextMaxHp, Math.max(1, Math.round(ratio * nextMaxHp)));
+  } else {
+    bot.maxHp = nextMaxHp;
+  }
+
+  bot.speed = (bot.baseSpeed ?? bot.speed) * speedMult;
+  bot.dmg = Math.max(1, Math.round((bot.baseDmg ?? bot.dmg) * dmgMult));
+  bot.fireRate = (bot.baseFireRate ?? bot.fireRate) * fireRateMult;
+  bot.burstPause = Math.max(0.15, (bot.baseBurstPause ?? bot.burstPause) * burstPauseMult);
+  bot.projectileSpeed = (bot.baseProjectileSpeed ?? bot.projectileSpeed) * projSpeedMult;
+  bot.aimDelayMin = Math.max(0.1, (bot.baseAimDelayMin ?? bot.aimDelayMin) * aimDelayMult);
+  bot.aimDelayMax = Math.max(bot.aimDelayMin, (bot.baseAimDelayMax ?? bot.aimDelayMax) * aimDelayMult);
+  bot.spread = Math.max(0, (bot.baseSpread ?? bot.spread) * spreadMult);
+}
+
+export function syncAllBotsLiveParams() {
+  for (const bot of state.bots) {
+    if (bot.alive) syncBotLiveParams(bot);
+  }
+}
+
 function makeBotEntity(type, x, y, z, floorIndex, level, difficulty, spawnerId = null) {
   const base = BOT_STATS[type] || BOT_STATS.scout;
   const diff = DIFFICULTY[difficulty] || DIFFICULTY.medium;
   const scale = getLevelScaling(level);
-  const maxHp = Math.round(base.hp * diff.botHp * scale.hpMult);
+  const baseMaxHp = Math.max(1, Math.round(base.hp * diff.botHp * scale.hpMult));
+  const baseSpeed = base.speed * scale.speedMult;
+  const baseDmg = Math.max(1, Math.round(base.dmg * diff.botDmg));
+  const baseFireRate = base.fireRate;
+  const baseBurstPause = base.burstPause ?? 1.6;
+  const baseProjectileSpeed = base.projectileSpeed;
+  const baseSpread = base.spread * scale.spreadMult;
+  const baseAimDelayMin = base.aimDelayMin * scale.reactionMult;
+  const baseAimDelayMax = base.aimDelayMax * scale.reactionMult;
 
-  return {
+  const bot = {
     id: state.nextBotId++,
     type,
     rank: base.rank,
@@ -106,22 +151,31 @@ function makeBotEntity(type, x, y, z, floorIndex, level, difficulty, spawnerId =
     floorIndex,
     radius: base.radius,
     height: base.height,
-    hp: maxHp,
-    maxHp,
+    baseMaxHp,
+    baseSpeed,
+    baseFireRate,
+    baseBurstPause,
+    baseDmg,
+    baseProjectileSpeed,
+    baseSpread,
+    baseAimDelayMin,
+    baseAimDelayMax,
+    hp: baseMaxHp,
+    maxHp: baseMaxHp,
     shield: base.shield || 0,
     maxShield: base.shield || 0,
-    speed: base.speed * scale.speedMult,
-    fireRate: base.fireRate,
+    speed: baseSpeed,
+    fireRate: baseFireRate,
     burstCount: base.burstCount ?? 1,
-    burstPause: base.burstPause ?? 1.6,
+    burstPause: baseBurstPause,
     burstRemaining: base.burstCount ?? 1,
-    dmg: Math.max(1, Math.round(base.dmg * diff.botDmg)),
-    projectileSpeed: base.projectileSpeed,
+    dmg: baseDmg,
+    projectileSpeed: baseProjectileSpeed,
     sightRange: base.sightRange,
     jumpForce: base.jumpForce,
-    spread: base.spread * scale.spreadMult,
-    aimDelayMin: base.aimDelayMin * scale.reactionMult,
-    aimDelayMax: base.aimDelayMax * scale.reactionMult,
+    spread: baseSpread,
+    aimDelayMin: baseAimDelayMin,
+    aimDelayMax: baseAimDelayMax,
     hasWarnLaser: Boolean(base.hasWarnLaser),
     warnLaserTime: base.warnLaserTime ?? 0.65,
     warnLaser: null,
@@ -150,6 +204,8 @@ function makeBotEntity(type, x, y, z, floorIndex, level, difficulty, spawnerId =
     spawnerId,
     alive: true,
   };
+  syncBotLiveParams(bot);
+  return bot;
 }
 
 function makeSpawnerEntity(gx, gz, floorIndex, difficulty, level) {
@@ -696,6 +752,8 @@ export function update(dt, ctx = {}) {
 
   const clampedDt = Math.min(Math.max(dt || 0, 0), 0.05);
   if (clampedDt === 0) return events;
+
+  syncAllBotsLiveParams();
 
   const worldTimeScale = ctx.worldTimeScale ?? 1.0;
   const globalSpeed = getGlobalSpeedScale();

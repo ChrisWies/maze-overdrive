@@ -8,6 +8,7 @@ import * as weapons from '../src/gameplay/weapons.js';
 import * as botManager from '../src/gameplay/botManager.js';
 import * as items from '../src/gameplay/items.js';
 import * as audio from '../src/audio/audio.js';
+import * as devMode from '../src/tools/devMode.js';
 
 function makeArena(w = 13, h = 13) {
   const { TILE, getWallMaxHp, gridToWorldCenter } = balanceConfig;
@@ -389,3 +390,103 @@ test('audio computeStereoParams calculates accurate left/right pan and distance 
   assert.equal(audio.isMuted(), true);
   audio.setMuted(false);
 });
+
+test('dev overrides sync live bot params, godMode/infAmmo/setAmmo work, toggleCheats restores snapshot, and buildExportPayload is valid JSON', () => {
+  const { gridToWorldCenter } = balanceConfig;
+  const arena = makeArena();
+  const bp = gridToWorldCenter(7, 6, 0);
+
+  balanceConfig.clearDevOverrides();
+  botManager.init(arena, {
+    customRoster: {
+      bots: [{ type: 'hunter', x: bp.x, y: 0, z: bp.z, floorIndex: 0 }],
+      spawners: [],
+    },
+  });
+  const baseBot = botManager.getState().bots[0];
+  const baseSpeed = baseBot.speed;
+  const baseDmg = baseBot.dmg;
+  const basePause = baseBot.burstPause;
+  const baseMaxHp = baseBot.maxHp;
+
+  balanceConfig.setDevOverride('BOT_AI_CONFIG.botSpeedMult', 0.5);
+  balanceConfig.setDevOverride('BOT_AI_CONFIG.botDamageMult', 2.0);
+  balanceConfig.setDevOverride('BOT_AI_CONFIG.botBurstPauseMult', 1.5);
+  balanceConfig.setDevOverride('BOT_AI_CONFIG.botHpMult', 2.0);
+  botManager.syncAllBotsLiveParams();
+
+  const modBot = botManager.getState().bots[0];
+  assert.ok(Math.abs(modBot.speed - baseSpeed * 0.5) < 1e-4, 'botSpeedMult applied live');
+  assert.equal(modBot.dmg, Math.max(1, Math.round(baseDmg * 2.0)), 'botDamageMult applied live');
+  assert.ok(Math.abs(modBot.burstPause - basePause * 1.5) < 1e-4, 'botBurstPauseMult applied live');
+  assert.equal(modBot.maxHp, baseMaxHp * 2, 'botHpMult applied live');
+  assert.equal(modBot.hp, baseMaxHp * 2, 'alive bot hp scales proportionally with maxHp');
+
+  // Player godMode + weapons infAmmo + setAmmo
+  playerController.init(arena);
+  weapons.init(arena);
+  playerController.applyDamage(37);
+  playerController.addShield(20, 50);
+  const snapHp = playerController.getState().hp;
+  const snapShield = playerController.getState().shield;
+  assert.equal(snapHp, 63);
+  assert.equal(snapShield, 20);
+
+  weapons.setAmmo('mg', 42);
+  assert.equal(weapons.getState().ammo.mg, 42);
+  weapons.setAmmo('pistol', 7);
+  weapons.setAmmo('laser', 15);
+
+  playerController.setGodMode(true);
+  const blocked = playerController.applyDamage(50);
+  assert.equal(blocked.blocked, 'godMode');
+  assert.equal(blocked.applied, 0);
+  assert.equal(playerController.getState().hp, snapHp);
+  playerController.setGodMode(false);
+
+  weapons.setInfAmmo(true);
+  weapons.selectSlot(2); // Pistol
+  weapons.fireOnce({ levelData: arena, playerState: playerController.getState(), aimRay: playerController.getAimRay() });
+  assert.equal(weapons.getState().ammo.pistol, 7, 'infAmmo prevents pistol depletion');
+  weapons.selectSlot(4); // Laser beam
+  weapons.setFiring(true);
+  weapons.update(0.05, { levelData: arena, playerState: playerController.getState(), aimRay: playerController.getAimRay() });
+  assert.equal(weapons.getState().ammo.laser, 15, 'infAmmo prevents laser depletion');
+  weapons.setFiring(false);
+  weapons.setInfAmmo(false);
+
+  // Reversible toggleCheats snapshot/restore
+  devMode.init(null, { playerController, weapons });
+  assert.equal(devMode.toggleCheats({ playerController, weapons }), true);
+  assert.equal(playerController.isGodMode(), true);
+  assert.equal(weapons.isInfAmmo(), true);
+  assert.equal(playerController.getState().hp, 100, 'cheat heals to full');
+  weapons.setAmmo('mg', 999);
+  assert.equal(devMode.toggleCheats({ playerController, weapons }), false);
+  assert.equal(playerController.isGodMode(), false);
+  assert.equal(weapons.isInfAmmo(), false);
+  assert.equal(playerController.getState().hp, snapHp, 'HP restored exactly on cheat off');
+  assert.equal(playerController.getState().shield, snapShield, 'shield restored exactly on cheat off');
+  assert.equal(weapons.getState().ammo.mg, 42, 'MG ammo restored exactly on cheat off');
+  assert.equal(weapons.getState().ammo.pistol, 7, 'pistol ammo restored exactly on cheat off');
+  assert.equal(weapons.getState().ammo.club, Infinity, 'club stays Infinity');
+
+  // JSON export payload structure
+  balanceConfig.setDevOverride('WEAPONS.mg.startAmmo', 300);
+  const payload = devMode.buildExportPayload();
+  const parsed = JSON.parse(JSON.stringify(payload));
+  assert.equal(parsed.overrides['BOT_AI_CONFIG.botSpeedMult'], 0.5);
+  assert.equal(parsed.overrides['WEAPONS.mg.startAmmo'], 300);
+  assert.equal(parsed.effective.botMultipliers.botSpeedMult, 0.5);
+  assert.ok(parsed.effective.BOT_STATS.scout);
+  assert.ok(parsed.effective.PLAYER_CONFIG.walkSpeed > 0);
+  assert.equal(parsed.effective.WALL_HP.concrete, 'Infinity');
+  assert.ok(parsed.effective.AUDIO_CONFIG.masterVolume >= 0);
+  assert.equal(parsed.effective.WEAPONS.mg.startAmmo, 300);
+
+  // Clean up overrides so later tests see defaults
+  balanceConfig.clearDevOverrides();
+  botManager.syncAllBotsLiveParams();
+  assert.ok(Math.abs(botManager.getState().bots[0].speed - baseSpeed) < 1e-4);
+});
+

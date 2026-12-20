@@ -57,6 +57,7 @@ function createDefaultState() {
     maxHp,
     shield: 0,
     maxShield: 50,
+    godMode: false,
     xp: 0,
     score: 0,
     dead: false,
@@ -251,7 +252,7 @@ export function bindDom(element, callbacks = {}) {
       e.preventDefault();
     }
 
-    if (code === 'KeyC' && !e.repeat) {
+    if (code === 'KeyC' && !e.repeat && !e.ctrlKey && !e.altKey) {
       state.crouchToggle = !state.crouchToggle;
     }
 
@@ -602,6 +603,9 @@ export function resolveEntityCollisions(entities = []) {
 }
 
 export function applyDamage(amount, meta = {}) {
+  if (state.godMode) {
+    return { applied: 0, hp: state.hp, shield: state.shield, zeroHp: false, blocked: 'godMode' };
+  }
   const dmg = Math.max(0, Number(amount) || 0);
   if (dmg <= 0) return { applied: 0, hp: state.hp, shield: state.shield, zeroHp: state.hp <= 0 };
 
@@ -634,6 +638,15 @@ export function applyDamage(amount, meta = {}) {
     state.dead = true;
   }
   return { applied: dmg, hp: state.hp, shield: state.shield, zeroHp: state.hp <= 0 };
+}
+
+export function setGodMode(enabled) {
+  state.godMode = Boolean(enabled);
+  return state.godMode;
+}
+
+export function isGodMode() {
+  return Boolean(state.godMode);
 }
 
 export function heal(amount) {

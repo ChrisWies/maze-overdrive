@@ -40,6 +40,7 @@ function createDefaultState() {
     },
     cooldown: 0,
     firing: false,
+    infAmmo: false,
     semiQueued: false,
     laserTickTimer: 0,
     laserBeam: null,
@@ -643,11 +644,13 @@ function executeShot(weaponDef, ctx, events) {
 
   if (weaponDef.kind === 'projectile') {
     const curAmmo = state.ammo[weaponDef.id] ?? 0;
-    if (curAmmo < ammoCost) {
+    if (!state.infAmmo && curAmmo < ammoCost) {
       events.notices.push(`${weaponDef.name}: Keine Munition!`);
       return false;
     }
-    state.ammo[weaponDef.id] = Math.max(0, curAmmo - ammoCost);
+    if (!state.infAmmo) {
+      state.ammo[weaponDef.id] = Math.max(0, curAmmo - ammoCost);
+    }
     state.cooldown = 1 / Math.max(0.1, fireRate);
     state.recoil = 1.0;
     state.muzzleFlash = getBalanceValue('WEAPONS_CONFIG.muzzleFlashDuration', WEAPONS_CONFIG.muzzleFlashDuration);
@@ -829,6 +832,22 @@ export function refillAmmo(refillMap = {}) {
   }
 }
 
+export function setInfAmmo(enabled) {
+  state.infAmmo = Boolean(enabled);
+  return state.infAmmo;
+}
+
+export function isInfAmmo() {
+  return Boolean(state.infAmmo);
+}
+
+export function setAmmo(weaponId, amount) {
+  if (!weaponId) return 0;
+  const clamped = Math.max(0, Number(amount) || 0);
+  state.ammo[weaponId] = clamped;
+  return clamped;
+}
+
 export function fireOnce(ctx = {}) {
   const events = createEmptyEvents();
   const def = getWeaponById(state.activeWeaponId);
@@ -872,8 +891,10 @@ export function update(dt, ctx = {}) {
 
   if (canFire && activeDef.kind === 'beam') {
     const ammoCostPerSec = getWeaponStat(activeDef.id, 'ammoCost') ?? activeDef.ammoCost;
-    if (state.firing && (state.ammo.laser ?? 0) > 0 && ctx.aimRay) {
-      state.ammo.laser = Math.max(0, state.ammo.laser - ammoCostPerSec * clampedDt);
+    if (state.firing && (state.infAmmo || (state.ammo.laser ?? 0) > 0) && ctx.aimRay) {
+      if (!state.infAmmo) {
+        state.ammo.laser = Math.max(0, state.ammo.laser - ammoCostPerSec * clampedDt);
+      }
       const range = getWeaponStat(activeDef.id, 'range') ?? 48;
       const floorIndex = ctx.playerState?.floorIndex ?? 0;
       const hit = castVoxelRay(levelData, ctx.aimRay.origin, ctx.aimRay.dir, range, floorIndex);
@@ -908,7 +929,7 @@ export function update(dt, ctx = {}) {
     } else {
       state.laserBeam = null;
       state.laserTickTimer = 0;
-      if (state.firing && (state.ammo.laser ?? 0) <= 0) {
+      if (state.firing && !state.infAmmo && (state.ammo.laser ?? 0) <= 0) {
         events.notices.push('Laser: Energie leer!');
         state.firing = false;
       }

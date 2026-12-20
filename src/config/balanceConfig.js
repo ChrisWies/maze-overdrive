@@ -482,6 +482,14 @@ export const BOT_STATS = {
 };
 
 export const BOT_AI_CONFIG = {
+  botHpMult: 1.0,
+  botSpeedMult: 1.0,
+  botDamageMult: 1.0,
+  botFireRateMult: 1.0,
+  botBurstPauseMult: 1.0,
+  botProjectileSpeedMult: 1.0,
+  botAimDelayMult: 1.0,
+  botSpreadMult: 1.0,
   stuckThresholdTime: 0.8,
   stuckMinMoveDist: 0.22,
   separationRadius: 1.55,
@@ -636,6 +644,25 @@ export function getBalanceValue(path, fallback) {
     cur = cur[part];
   }
   return cur;
+}
+
+export function setDevOverride(path, value) {
+  DEV_OVERRIDES[path] = value;
+  return value;
+}
+
+export function deleteDevOverride(path) {
+  delete DEV_OVERRIDES[path];
+}
+
+export function clearDevOverrides() {
+  for (const key of Object.keys(DEV_OVERRIDES)) {
+    delete DEV_OVERRIDES[key];
+  }
+}
+
+export function getDevOverrides() {
+  return { ...DEV_OVERRIDES };
 }
 
 export function getLevelSize(worldId = 1, level = 1) {

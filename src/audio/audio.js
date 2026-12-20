@@ -401,6 +401,32 @@ export function setPitchScale(scale = 1.0) {
   pitchScale = Math.max(0.45, Math.min(2.0, Number(scale) || 1.0));
 }
 
+export function refreshLiveAudioParams() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  if (masterGain) {
+    masterGain.gain.setTargetAtTime(
+      muted ? 0 : getBalanceValue('AUDIO_CONFIG.masterVolume', AUDIO_CONFIG.masterVolume),
+      now,
+      0.03,
+    );
+  }
+  if (sfxWetGain) {
+    sfxWetGain.gain.setTargetAtTime(
+      getBalanceValue('AUDIO_CONFIG.reverbMix', AUDIO_CONFIG.reverbMix ?? 0.34),
+      now,
+      0.04,
+    );
+  }
+  if (musicGain) {
+    musicGain.gain.setTargetAtTime(
+      getBalanceValue('AUDIO_CONFIG.musicVolume', AUDIO_CONFIG.musicVolume),
+      now,
+      0.04,
+    );
+  }
+}
+
 export function playPlayerStep(crouched = false) {
   const vol = crouched ? 0.16 : 0.44;
   if (playSampleIfLoaded('step_player', vol, 0, 0.07, 0.55)) return;

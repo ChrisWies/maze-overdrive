@@ -13,8 +13,9 @@ Dieses Dokument protokolliert den aktuellen Entwicklungs- und Teststatus pro Mod
 | **P1** | Grundgerüst, Seed-Generator, Chunked Renderer & Steuerung | `balanceConfig.js`, `mazeGenerator.js`, `worldRenderer.js`, `playerController.js`, `minimap.js` | `[x] Fertig` | `[x]` | `[x]` |
 | **P2** | Datengetriebene Waffen, Wand-HP/Zerstörung & Querschläger | `weaponsRegistry.js`, `weapons.js`, `start.bat`, `scripts/start-dev.mjs` | `[x] Fertig` | `[x]` | `[x]` |
 | **P3** | 3 Bot-Typen, Spawner-Zentralen, Stereo-Audio & Core-Loop | `botManager.js`, `items.js`, `audio.js`, `ui.js`, `20×20 (+5/Level)` | `[x] Fertig` | `[x]` | `[x]` |
+| **P3.2** | Live Dev-Mode (`F2`), Cheats (`Strg+Alt+C`) & JSON-Export | `devMode.js`, `balanceConfig.js`, Live-Sync-Hooks | `[x] Fertig` | `[x]` | `[x]` |
 | **P4** | 3D-Etagen, Fallen, Magnete, Drohnen, Zeit-Items, Schulter-Slots | `mazeGenerator.js`, `items.js`, `playerController.js` | `[ ] Offen` | `[ ]` | `[ ]` |
-| **P5** | IndexedDB Save/Resume, Statistik, 10 Welten, Dev-Mode & Hybrid-Editor | `saveManager.js`, `devMode.js`, `editor.js` | `[ ] Offen` | `[ ]` | `[ ]` |
+| **P5** | IndexedDB Save/Resume, Statistik, 10 Welten & Hybrid-Editor | `saveManager.js`, `editor.js` (`devMode.js` in P3.2) | `[ ] Offen` | `[ ]` | `[ ]` |
 
 ---
 
@@ -99,4 +100,21 @@ Dieses Dokument protokolliert den aktuellen Entwicklungs- und Teststatus pro Mod
 - **Browser-Smoke-Check (`http://127.0.0.1:5173/`):** `0` Konsolenfehler, `0` 403/404, `0` Page-Fehler; `W01-L001`, `20×20`, `Bots / Zentr.: 4 / 0`, `Draw Calls: 20`, `HP: 100 / 100`, `Pistole: 48 → 47`.
 - **Offen:** Start von **Phase 4** (3D-Etagen `E1–E3`, Fallen, Magnete, Drohnen, Zeit-Items, Railgun, Schulter-Slots, XP & Skills) nach Freigabe.
 
-
+### Phase 3.2 — Live Dev-Mode (`F2`), Cheats (`Strg+Alt+C`) & JSON-Export
+- **Erledigt (neue/aktualisierte Dateien):**
+  - `src/config/balanceConfig.js` (Live-Bot-Multiplikatoren in `BOT_AI_CONFIG`: `botHpMult`, `botSpeedMult`, `botDamageMult`, `botFireRateMult`, `botBurstPauseMult`, `botProjectileSpeedMult`, `botAimDelayMult`, `botSpreadMult` + `setDevOverride()`, `deleteDevOverride()`, `clearDevOverrides()`, `getDevOverrides()`)
+  - `src/gameplay/botManager.js` (`base*`-Werte in `makeBotEntity()`, `syncBotLiveParams()`, `syncAllBotsLiveParams()`, Live-Sync zu Beginn von `update()`)
+  - `src/gameplay/playerController.js` (`godMode`, `setGodMode()`, `isGodMode()`, Schadensblock in `applyDamage()`, `KeyC`-Guard für `Strg+Alt+C`)
+  - `src/gameplay/weapons.js` (`infAmmo`, `setInfAmmo()`, `isInfAmmo()`, `setAmmo()`, überspringt Munitionsverbrauch bei Projektil- & Laser-Waffen)
+  - `src/audio/audio.js` (`refreshLiveAudioParams()` für `masterGain`, `sfxWetGain`, `musicGain`)
+  - `src/tools/devMode.js` (linke Live-Seitenleiste `#dev-panel`, `DEV_CONTROLS`-Regler für Bots/Spieler/Waffen/Wände/Countdown/Audio, numerische Munitionsfelder, reversibler Cheat-Modus mit HP-/Schild-/Munitions-Snapshot, Schnellaktionen, Live-Bot-Status-Monitor, `buildExportPayload()` & JSON-Export)
+  - `index.html`, `src/styles/main.css`, `src/main.js` (Button `Dev-Regler (F2)` im Menü, Capture-Listener für `F2` & `Strg+Alt+C` inkl. `e.key`-Fallback, Input-/Pointer-Lock-Sperre bei offenem Panel, `window.__MAZE_OVERDRIVE__` v`0.3.2-p3`)
+  - `tests/p3.test.mjs` (Unit-Test für Live-Bot-Overrides, `godMode`, `infAmmo`, `setAmmo`, reversibles `toggleCheats()` & gültigen JSON-Export)
+- **Unit-Tests (`npm test`):** `20/20` bestanden.
+- **Build-Check (`npm run build`):** Erfolgreich (`dist/` fehlerfrei gebaut, `vite v6.4.6`).
+- **Browser-Verifikation (`http://127.0.0.1:5173/`):**
+  - `0` Konsolenfehler, `0` ungefangene Page-Fehler.
+  - `#dev-panel` öffnet über `#btn-devmode-menu` (`F2` wird im Headless-Webview abgefangen; im regulären Desktop-Browser über Capture-Listener `e.code`/`e.key` aktiv), zeigt alle Live-Regler, numerischen Munitionsfelder, Cheat-Checkboxen, Schnellaktionen & `#dev-bot-monitor` (`#1 SCOUT · PATROL · 35/35 · LOS:nein` … `#4 HUNTER · SEEK_ITEM · 75/75 · LOS:nein` vollständig lesbar).
+  - Numerisches MG-Munitionsfeld auf `300` gesetzt → Waffenleiste `#ammo-mg` sofort auf `300` aktualisiert.
+  - `Werte als JSON kopieren` (`#btn-dev-export-json`) erzeugt gültiges JSON mit `"WEAPONS.mg.startAmmo": 300` und `effective`-Block (`BOT_STATS`, `WALL_HP`, `AUDIO_CONFIG`, `WEAPONS`, `PLAYER_CONFIG`, `CORE_LOOP_CONFIG`).
+- **Offen:** Basisparameter aus dem exportierten JSON übernehmen (sobald getestet), danach Start von **Phase 4**.

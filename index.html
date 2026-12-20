@@ -62,7 +62,7 @@
         <span class="label">Zerstört</span><span id="stat-destroyed" class="val">0</span>
         <span class="label">Abpraller</span><span id="stat-ricochets" class="val">0</span>
       </div>
-      <div class="hud-hint">LMB: Feuern &middot; 1–4: Waffe &middot; N: Ton &middot; Tab: Karte &middot; ESC: Menü</div>
+      <div class="hud-hint">LMB: Feuern &middot; 1–4: Waffe &middot; N: Ton &middot; Tab: Karte &middot; F2: Dev &middot; ESC: Menü</div>
     </aside>
 
     <!-- Bottom-Left Vitality HUD -->
@@ -200,6 +200,7 @@
         <div class="menu-secondary-row">
           <button id="btn-retry-pause" class="btn btn-secondary" type="button">Level aufgeben &amp; neu starten (3/3)</button>
           <button id="btn-mute-menu" class="btn btn-secondary" type="button">Ton: AN (N)</button>
+          <button id="btn-devmode-menu" class="btn btn-secondary" type="button">Dev-Regler (F2)</button>
         </div>
 
         <div class="controls-grid">
@@ -211,10 +212,15 @@
           <div><kbd>C</kbd> / <kbd>Strg</kbd></div><div>Ducken (Sichtschutz hinter halbhoher Wand)</div>
           <div><kbd>N</kbd></div><div>Ton stummschalten / aktivieren</div>
           <div><kbd>Tab</kbd> / <kbd>M</kbd></div><div>Gesamtkarte öffnen/schließen</div>
+          <div><kbd>F2</kbd></div><div>Dev-Regler (Live-Balancing &amp; Export)</div>
+          <div><kbd>Strg</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd></div><div>Cheat-Modus (Unverwundbar &amp; Munition)</div>
           <div><kbd>ESC</kbd></div><div>Pause-Menü</div>
         </div>
       </div>
     </div>
+
+    <!-- Live Dev-Mode Sidebar (F2) -->
+    <aside id="dev-panel" class="dev-panel" aria-hidden="true"></aside>
 
     <script type="module" src="./src/main.js"></script>
   </body>
