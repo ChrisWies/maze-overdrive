@@ -175,6 +175,22 @@ Damit das Labyrinth beim Suchen der letzten 3–4 Reaktorkerne nicht leerläuft:
 - **5 Bonus-Relikte:** Bronze (+25 XP), Silber (+60 XP), Gold (+120 XP), Lila (+250 XP), Cyan (+500 XP).
 - **5 Skill-Kategorien:** *Attack*, *Healing/Vitalität*, *Mobility*, *Tech/Schild*, *Radar/Schulter-Systeme*.
 
+### 8.1 Vorrats-Kisten-Loot-System (Gewichtung & Qualität)
+Wird eine Vorrats-Kiste (`TILE.CRATE`) mit der Laserkeule aufgebrochen, ploppt ein **sichtbares, leuchtendes 3D-Item** mit kleinem Hüpf-Bogen am Kistenplatz heraus und muss aktiv eingesammelt werden. Alle Gewichte liegen in `balanceConfig.js` (`CRATE_LOOT_CONFIG`) und sind live über `F2` einstellbar (Standard-Drop-Chance: **100 %**, konfigurierbar `70–100 %`):
+
+1. **Item-Kategorie (Basis-Gewichte + dynamischer Bedarfs-Bonus):**
+   - **Munition:** Basis **45 %** (`× 2,0`, wenn Munition `< 25 %`)
+   - **Medikit (HP):** Basis **25 %** (`× 2,0`, wenn HP `< 35 %`)
+   - **Schild:** Basis **15 %** (`× 1,5`, wenn Schild `= 0`)
+   - **Bonus-Relikt / Spezial-Item** *(ab P4.3; davor Kombi-Pack Munition + Schild)*: Basis **15 %**
+   - *Berechnung:* Jedes aktive Gewicht wird durch die Gesamtsumme aller Gewichte geteilt und deterministisch über den Level-Seed (`mulberry32`) gezogen.
+2. **Qualitätsstufe / Seltenheit (zweiter Wurf, skaliert mit Welt, Level & Schwierigkeit):**
+   - **Gewöhnlich (65 %):** Kleines Medikit (`+20 HP`), Standard-Munition, Bronze-Relikt (`+25 XP`)
+   - **Selten (25 %):** Mittleres Medikit (`+45 HP`), großes Munitions-Pack, Schwacher Schild, Silber-Relikt (`+60 XP`)
+   - **Episch (8 %):** Großes Medikit (`+80 HP`), Starker Schild, Gold-/Lila-Relikt (`+120/+250 XP`), steigt ca. `+1 %` pro Welt
+   - **Legendär (2 %):** 3s-Phasenschild, Zeit-Item, Cyan-Relikt (`+500 XP`), steigt in späten Welten bis ~`6 %`
+   - *Schwierigkeits-Einfluss:* Auf *Leicht* verschieben sich Munitions-/Qualitäts-Chancen leicht nach oben (`ammoBuffer: 1.35`), auf *Schwer* etwas knapper.
+
 ---
 
 ## 9. Radar, Statistik, Hybrid-Audio (MP3-Drop-In) & Treffer-Feedback
@@ -249,7 +265,7 @@ Fortschritt, Unit-Tests, Builds und Browser-Abnahmen werden laufend in `BUILD_ST
 | :--- | :--- | :--- |
 | **P1–P3.2** | Grundgerüst, Waffen/Ricochet, 3 Bot-Typen, Stereo-Bunker-Audio + MP3-Loader, 8-Kern-Loop, `F2`-Dev-Mode, `Install.bat` & `start.bat` | **Abgeschlossen** |
 | **P4.1** | 3D-Etagen (`E1–E3`), Leitern, Falllöcher, Schalter-Podeste + 6-Stufen-Treppen, 3D-BFS-Pfad-Kompass, Multi-Floor-Minimap/`Tab`-Tabs, Etagen-Audio, starker roter Treffer-Flash | **Abgeschlossen** |
-| **P4.1b (Paket A)** | **Spawner-Upgrade** (Frequenz, Scout+Hunter-Mix, ≥ 2/Etage, Mindestabstand, Nachspawn-/Anzahl-Buttons) + **Cheat-Upgrades** (Sofort-Exit, `Noclip`, Taktik-Draufsicht `V`) + **Audio v2.0** (Auto-Trim, `manifest.json`-Ausschnitte, MG-Voice-Limit, 40 Sound-Trigger mit Standard-Synthese-Fallbacks inkl. `stair_move`, `window_break`, `level_start`, `all_cores_collected`, `escape_alarm`, `level_end` + **dynamische Gefahren-Untergrundmusik** mit `ambient_music`/`combat_music`-Crossfade) | **Nächster Schritt (S–M)** |
+| **P4.1b (Paket A)** | **Spawner-Upgrade** (Frequenz, Scout+Hunter-Mix, ≥ 2/Etage, Mindestabstand, Nachspawn-/Anzahl-Buttons) + **Cheat-Upgrades** (Sofort-Exit, `Noclip`, Taktik-Draufsicht `V`) + **Sichtbare Kisten-Loot-Drops** (`CRATE_LOOT_CONFIG`) + **Audio v2.0** (Auto-Trim, `manifest.json`-Ausschnitte, MG-Voice-Limit, 40 Sound-Trigger mit Standard-Synthese-Fallbacks inkl. `stair_move`, `window_break`, `level_start`, `all_cores_collected`, `escape_alarm`, `level_end` + **dynamische Gefahren-Untergrundmusik** mit `ambient_music`/`combat_music`-Crossfade) | **Nächster Schritt (S–M)** |
 | **P4.1c (Paket B)** | **Grafik-Presets** (`Niedrig`/`Standard`/`Hoch`/`Ultra` inkl. PBR/Lichter/Schatten/Bloom) + **Atmosphäre** (Wand-Decals-Atlas, flackernde Lampen, Fenster `TILE.WINDOW` inkl. Glasscherben-Partikelpool) | **Geplant (M)** |
 | **P4.2** | Fallen (Timing-Laser, Fallgitter, Minen), Magnet-Cluster, Boden-Zonen (Schlamm, Pfeile, Eis, Säure, Alarm, Ladepad), 3 Zeit-Items & 3s-Phasenschild | **Geplant (M–L)** |
 | **P4.3** | Railgun, 2 Drohnen (Aufklärung & Ecken-Späher), Schulter-Slots (Auto-Turret & Scanner), Rucksack, Stiefel, Bonus-Relikte, XP & 5 Skill-Bäume | **Geplant (M–L)** |
