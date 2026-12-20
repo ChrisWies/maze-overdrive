@@ -186,28 +186,57 @@ function makeSpawnerEntity(gx, gz, floorIndex, difficulty, level) {
   };
 }
 
-function pickOpenCell(floor, spawn, minDistCells, avoidCells, rng) {
-  const thresholds = [minDistCells, 4, 2, 0];
-  for (const minD of thresholds) {
-    const minDSq = minD * minD;
-    const candidates = [];
-    for (let gz = 1; gz < floor.h - 1; gz++) {
-      for (let gx = 1; gx < floor.w - 1; gx++) {
-        if (floor.cells[gz * floor.w + gx] !== TILE.EMPTY) continue;
-        const dSpawnSq = (gx - spawn.gx) ** 2 + (gz - spawn.gz) ** 2;
-        if (dSpawnSq < minDSq) continue;
-        let tooClose = false;
-        for (const a of avoidCells) {
-          if ((gx - a.gx) ** 2 + (gz - a.gz) ** 2 < 4) {
-            tooClose = true;
-            break;
-          }
-        }
-        if (!tooClose) candidates.push({ gx, gz });
+function pickOpenCell(floor, spawn, minDistCells, avoidCells, rng, levelData = null, botType = null) {
+  const spawnAsPlayer = spawn
+    ? {
+        x: spawn.x ?? (spawn.gx + 0.5) * WORLD_METRICS.cellSize,
+        y: spawn.y ?? 0,
+        z: spawn.z ?? (spawn.gz + 0.5) * WORLD_METRICS.cellSize,
+        eyeHeight: PLAYER_CONFIG.standEyeHeight,
+        floorIndex: spawn.floorIndex ?? 0,
       }
-    }
-    if (candidates.length > 0) {
-      return candidates[Math.floor(rng() * candidates.length)];
+    : null;
+  const botHeight = (botType && BOT_STATS[botType]?.height) || 1.85;
+  const botSight = (botType && BOT_STATS[botType]?.sightRange) || 28;
+  const thresholds = [minDistCells, 6, 4, 2, 0];
+
+  // Pass 1: enforce no direct LOS to player spawn; Pass 2: fallback if a map has none
+  for (const requireNoLos of [true, false]) {
+    for (const minD of thresholds) {
+      const minDSq = minD * minD;
+      const candidates = [];
+      for (let gz = 1; gz < floor.h - 1; gz++) {
+        for (let gx = 1; gx < floor.w - 1; gx++) {
+          if (floor.cells[gz * floor.w + gx] !== TILE.EMPTY) continue;
+          const dSpawnSq = (gx - spawn.gx) ** 2 + (gz - spawn.gz) ** 2;
+          if (dSpawnSq < minDSq) continue;
+          let tooClose = false;
+          for (const a of avoidCells) {
+            if ((gx - a.gx) ** 2 + (gz - a.gz) ** 2 < 4) {
+              tooClose = true;
+              break;
+            }
+          }
+          if (tooClose) continue;
+          if (requireNoLos && levelData && botType && spawnAsPlayer) {
+            const wp = gridToWorldCenter(gx, gz, 0);
+            const probe = {
+              x: wp.x,
+              y: wp.y,
+              z: wp.z,
+              height: botHeight,
+              sightRange: botSight,
+              floorIndex: 0,
+              alive: true,
+            };
+            if (hasBotLineOfSight(levelData, probe, spawnAsPlayer)) continue;
+          }
+          candidates.push({ gx, gz });
+        }
+      }
+      if (candidates.length > 0) {
+        return candidates[Math.floor(rng() * candidates.length)];
+      }
     }
   }
   return { gx: Math.max(1, spawn.gx + 2), gz: spawn.gz };
@@ -236,7 +265,8 @@ export function init(levelData, opts = {}) {
   const difficulty = levelData.difficulty ?? 'medium';
   const strictUnlock = opts.strictUnlockSchedule === true;
   const spawn = levelData.spawn || { gx: 1, gz: 1 };
-  const minDistCells = Math.max(5, Math.floor(floor.w * 0.28));
+  const baseMinDist = Math.max(6, Math.floor(floor.w * 0.30));
+  const farMinDist = Math.max(7, Math.floor(floor.w * 0.38));
 
   // Build deterministic roster
   let scoutCount = 3 + Math.floor((level - 1) / 3);
@@ -251,9 +281,9 @@ export function init(levelData, opts = {}) {
   }
 
   const placed = [];
-  // Spawner terminals first
+  // Spawner terminals first (far from spawn)
   for (let i = 0; i < spawnerCount; i++) {
-    const c = pickOpenCell(floor, spawn, minDistCells, placed, rngFn);
+    const c = pickOpenCell(floor, spawn, farMinDist, placed, rngFn, levelData, null);
     placed.push(c);
     state.spawners.push(makeSpawnerEntity(c.gx, c.gz, 0, difficulty, level));
   }
@@ -264,7 +294,8 @@ export function init(levelData, opts = {}) {
   for (let i = 0; i < eliteCount; i++) botList.push('elite');
 
   for (const type of botList) {
-    const c = pickOpenCell(floor, spawn, minDistCells, placed, rngFn);
+    const minDist = type === 'elite' ? farMinDist : baseMinDist;
+    const c = pickOpenCell(floor, spawn, minDist, placed, rngFn, levelData, type);
     placed.push(c);
     const wp = gridToWorldCenter(c.gx, c.gz, 0);
     state.bots.push(makeBotEntity(type, wp.x, wp.y, wp.z, 0, level, difficulty));
@@ -534,6 +565,9 @@ export function damageBot(botId, amount, meta = {}) {
   bot.hp = Math.max(0, bot.hp - rem);
   bot.hitFlash = 0.14;
   if (headshot) state.stats.headshots += 1;
+  if (meta.attackerPos && Number.isFinite(meta.attackerPos.x) && Number.isFinite(meta.attackerPos.z)) {
+    bot.lastKnownPlayer = { x: meta.attackerPos.x, z: meta.attackerPos.z };
+  }
 
   // Knockback impulse (strong for Laserkeule in narrow corridors)
   if (meta.knockbackDir && (meta.knockbackForce ?? 0) > 0) {
@@ -839,13 +873,13 @@ export function update(dt, ctx = {}) {
     } else if (hasLos) {
       bot.aiState = bot.aimTimer > 0 ? 'ALERT' : 'HUNT';
       bot.targetPickupId = null;
-    } else if (bot.type === 'elite' && p && !p.dead) {
+    } else if (bot.type === 'elite' && bot.lastKnownPlayer) {
       bot.aiState = 'HUNT';
       bot.targetPickupId = null;
     } else if (bot.type === 'hunter' && bot.lastKnownPlayer) {
       bot.aiState = 'HUNT';
       bot.targetPickupId = null;
-    } else if (bot.type === 'scout' && distToPlayer < 12 && p && !p.dead) {
+    } else if (bot.type === 'scout' && bot.lastKnownPlayer && distToPlayer < 12) {
       bot.aiState = 'HUNT';
       bot.targetPickupId = null;
     } else {
@@ -887,7 +921,7 @@ export function update(dt, ctx = {}) {
       } else if (bot.aiState === 'SEEK_ITEM' && desiredPickup) {
         goal = { gx: Math.floor(desiredPickup.x / cs), gz: Math.floor(desiredPickup.z / cs) };
       } else if (bot.aiState === 'HUNT') {
-        if (p && (hasLos || bot.type === 'elite' || (bot.type === 'scout' && distToPlayer < 12))) {
+        if (p && hasLos) {
           goal = { gx: Math.floor(p.x / cs), gz: Math.floor(p.z / cs) };
         } else if (bot.lastKnownPlayer) {
           goal = { gx: Math.floor(bot.lastKnownPlayer.x / cs), gz: Math.floor(bot.lastKnownPlayer.z / cs) };

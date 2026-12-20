@@ -213,6 +213,9 @@ function handleRetryLevel() {
     return;
   }
   retriesLeft -= 1;
+  if (document.activeElement && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
   loadLevel(levelData.seed, {
     worldId: levelData.worldId,
     level: levelData.level,
@@ -226,6 +229,9 @@ function handleRetryLevel() {
 
 function handleNewGame() {
   audio.unlock();
+  if (document.activeElement && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
   activeWorldId = 1;
   activeLevelNum = 1;
   loadLevel(mazeGenerator.formatCampaignSeed(1, 1), {
@@ -264,6 +270,11 @@ function bindEvents() {
   const domEl = worldRenderer.getDomElement();
   playerController.bindDom(domEl, {
     isPaused: () => paused || minimap.isOverviewOpen() || items.getState().phase !== 'playing',
+    onPointerLockChange: (locked) => {
+      if (!locked && !paused && !minimap.isOverviewOpen() && items.getState().phase === 'playing') {
+        setPaused(true);
+      }
+    },
     onEscape: () => {
       if (items.getState().phase !== 'playing') return;
       if (minimap.isOverviewOpen()) {

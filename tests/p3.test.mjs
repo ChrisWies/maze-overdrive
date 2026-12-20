@@ -97,6 +97,21 @@ test('botManager spawns 3 bot types + spawner, crouch behind HALF wall breaks LO
   assert.ok(types.has('elite'), 'elite spawned');
   assert.ok(bs.spawners.length >= 1, 'spawner terminal placed');
 
+  const spawnPlayer = {
+    x: level.spawn.x,
+    y: level.spawn.y ?? 0,
+    z: level.spawn.z,
+    eyeHeight: balanceConfig.PLAYER_CONFIG.standEyeHeight,
+    floorIndex: level.spawn.floorIndex ?? 0,
+  };
+  for (const b of bs.bots) {
+    assert.equal(
+      botManager.hasBotLineOfSight(level, b, spawnPlayer),
+      false,
+      `bot ${b.type} #${b.id} must not spawn with immediate direct LOS to spawn`,
+    );
+  }
+
   // LOS + crouch stealth test in custom arena
   const arena = makeArena();
   arena.setTile(5, 6, TILE.HALF);

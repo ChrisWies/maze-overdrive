@@ -10,6 +10,8 @@ import {
   FLOOR_COLORS,
   MINIMAP_CONFIG,
   PLAYER_CONFIG,
+  AUDIO_CONFIG,
+  BOT_STATS,
   isFullWallTile,
   getBalanceValue,
 } from '../config/balanceConfig.js';
@@ -125,11 +127,6 @@ function drawPlayerMarker(ctx, px, py, yaw, size, fovDeg, cellPx) {
 
   ctx.restore();
 }
-
-import {
-  AUDIO_CONFIG,
-  BOT_STATS,
-} from '../config/balanceConfig.js';
 
 function drawRadarEntities(ctx, toCanvas, clampRadius, centerPx, floor, floorIdx, playerState, botsState, itemsState, cellPx) {
   const cs = WORLD_METRICS.cellSize;
