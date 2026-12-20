@@ -254,3 +254,81 @@ Fortschritt, Unit-Tests, Builds und Browser-Abnahmen werden laufend in `BUILD_ST
 | **P4.2** | Fallen (Timing-Laser, Fallgitter, Minen), Magnet-Cluster, Boden-Zonen (Schlamm, Pfeile, Eis, Säure, Alarm, Ladepad), 3 Zeit-Items & 3s-Phasenschild | **Geplant (M–L)** |
 | **P4.3** | Railgun, 2 Drohnen (Aufklärung & Ecken-Späher), Schulter-Slots (Auto-Turret & Scanner), Rucksack, Stiefel, Bonus-Relikte, XP & 5 Skill-Bäume | **Geplant (M–L)** |
 | **P5** | `IndexedDB` Save/Resume mitten im Level, 10 Kampagnen-Welten, Statistik-Seite, Highscores & Hybrid-2D/3D-Editor (`.maze.json`) | **Geplant (L)** |
+
+---
+
+## Anhang A — Vollständige Sound-Dateiliste (`public/sounds/`)
+
+Alle eigenen Sounddateien werden direkt im Ordner **`public/sounds/`** abgelegt (unterstützt werden **`.mp3`**, **`.ogg`** und **`.wav`**). Nach dem Ablegen einfach `start.bat` neu starten — das Spiel erkennt alle Dateien automatisch. Fehlt eine Datei, übernimmt nahtlos der eingebaute Standard-Sound.
+
+*Tipp für lange MP3s:* Ab **Audio v2.0 (`P4.1b`)** werden stille Einleitungen automatisch übersprungen, und über `public/sounds/manifest.json` lässt sich pro Sound ein Ausschnitt (`start`, `duration`, `volume`, `loop`) festlegen.
+
+### Waffen & Kampf
+| Dateiname (in `public/sounds/`) | Sound / Auslöser im Spiel | Hinweis |
+| :--- | :--- | :--- |
+| `club.mp3` | Laserkeule — Nahkampf-Schwung / Schlag | Kurz (~0,2–0,4 s) |
+| `pistol.mp3` | Pistole — Einzelschuss | Knackig (~0,2–0,4 s) |
+| `mg.mp3` | Maschinengewehr — einzelner Schuss (wird bei Dauerfeuer schnell hintereinander mit leichter Pitch-Variation gespielt) | **Einzelschuss**, kurz (~0,15–0,3 s) |
+| `laser.mp3` | Laser-Waffe — Energie-Impuls / Strahl | Kurz bis mittel (~0,2–0,5 s) |
+| `railgun.mp3` | Railgun — schwerer Durchschlag-Schuss | Kräftig (~0,5–1,0 s) |
+| `ricochet.mp3` | Querschläger — Kugel prallt an Stahlbeton ab | Metallisches Zischen (~0,2–0,4 s) |
+| `weapon_switch.mp3` | Waffenwechsel (`1–5` / Mausrad) | Trockener Klick (~0,1–0,2 s) |
+| `empty_click.mp3` | Abdrücken bei leerem Magazin | Kurzer Klick (~0,1 s) |
+
+### Umgebung, Wände, Fenster & Schalter
+| Dateiname (in `public/sounds/`) | Sound / Auslöser im Spiel | Hinweis |
+| :--- | :--- | :--- |
+| `brick_hit.mp3` | Treffer auf zerstörbare Wand (Sandstein, Ziegel, Basalt) | Dumpfer Einschlag (~0,15–0,3 s) |
+| `brick_break.mp3` | Wand bricht zusammen & zerfällt in Würfel | Krachen / Einsturz (~0,4–0,8 s) |
+| `crate_break.mp3` | Vorrats-Kiste wird mit Laserkeule zerschlagen | Holz-/Kistenbruch (Fallback: `brick_break`) |
+| `window_break.mp3` | Fenster (`TILE.WINDOW`) wird zerschossen & zersplittert in Glasscherben | Klirren / Splittern (~0,4–0,8 s) |
+| `switch_activate.mp3` | Schalter-Podest wird per `E` oder Schuss aktiviert | Schalt-Klick / Bestätigung (~0,2–0,4 s) |
+| `stair_move.mp3` | 6-Stufen-Treppe fährt mechanisch aus dem Boden hoch | Hydraulik / Einrasten (~0,5–1,0 s) |
+| `door_open.mp3` | Schlüssel-Tür oder Fallgitter öffnet/schließt sich | Schweres Metall-Tor (~0,4–0,8 s) |
+| `teleporter.mp3` | Sprung durch ein Teleporter-Paar | Sci-Fi-Warp (~0,4–0,8 s) |
+
+### Bewegung & Etagen
+| Dateiname (in `public/sounds/`) | Sound / Auslöser im Spiel | Hinweis |
+| :--- | :--- | :--- |
+| `step_player.mp3` | Einzelner Schritt des Spielers auf Bunker-Boden | Sehr kurz (~0,1–0,2 s) |
+| `step_scout.mp3` | Schneller, heller Schritt eines Scout-Bots (Stereo-Ortung) | Sehr kurz (~0,1–0,2 s) |
+| `step_hunter.mp3` | Mittlerer Metall-Schritt eines Hunter-Bots (Stereo-Ortung) | Sehr kurz (~0,1–0,2 s) |
+| `step_elite.mp3` | Schweres Stampfen eines Elite-Bots (Stereo-Ortung) | Kurz, bassig (~0,15–0,3 s) |
+| `jump.mp3` | Absprung des Spielers (`Space`) | Kurz (~0,15–0,25 s) |
+| `ladder_step.mp3` | Sprosse beim Leiter-Klettern zwischen `E1–E3` | Metall-Klack (~0,1–0,2 s) |
+| `fall_land.mp3` | Harter Aufprall nach Sturz durch ein Fallloch | Dumpfer Aufschlag (~0,2–0,5 s) |
+
+### Bots & Bot-Zentralen
+| Dateiname (in `public/sounds/`) | Sound / Auslöser im Spiel | Hinweis |
+| :--- | :--- | :--- |
+| `bot_alert.mp3` | Ziel-Warnung kurz vor dem ersten Schuss eines Bots | Kurzer Lade-Piep (~0,2–0,4 s) |
+| `bot_hit.mp3` | Treffer auf einen Bot (Rüstung / Funken) | Metall-Treffer (~0,15–0,25 s) |
+| `bot_destroy.mp3` | Bot explodiert / wird zerstört | Kräftige Explosion (~0,6–1,5 s) |
+| `spawner_spawn.mp3` | Bot-Zentrale produziert einen neuen Bot (Stereo-Ortung) | Teleporter-/Fabrik-Ton (~0,4–0,8 s) |
+| `spawner_destroy.mp3` | Bot-Zentrale wird komplett zerstört | Große Explosion (Fallback: `bot_destroy`) |
+
+### Items & Pickups
+| Dateiname (in `public/sounds/`) | Sound / Auslöser im Spiel | Hinweis |
+| :--- | :--- | :--- |
+| `pickup_core.mp3` | Reaktorkern eingesammelt (1–7) | Positiver Sci-Fi-Chime (~0,4–0,8 s) |
+| `pickup_item.mp3` | Allgemeiner Item-Pickup (auch Fallback für spezifische Pickups) | Kurz (~0,2–0,4 s) |
+| `pickup_medkit.mp3` | Medikit / Heilung aufgenommen | Heil-Ton (Fallback: `pickup_item`) |
+| `pickup_ammo.mp3` | Munition aufgenommen | Nachlade-Klick (Fallback: `pickup_item`) |
+| `pickup_shield.mp3` | Schild oder 3s-Phasenschild aufgenommen | Energie-Aufladung (Fallback: `pickup_item`) |
+| `pickup_dispenser.mp3` | Munitions-Dispenser genutzt | Mechanische Ausgabe (Fallback: `pickup_ammo`) |
+| `pickup_relic.mp3` | Bonus-Relikt (Bronze bis Cyan) gefunden | Belohnungs-Ton (Fallback: `pickup_core`) |
+
+### Level-Ablauf, Alarm, Schaden & Musik
+| Dateiname (in `public/sounds/`) | Sound / Auslöser im Spiel | Hinweis |
+| :--- | :--- | :--- |
+| `level_start.mp3` | Startsound beim Betreten eines Levels | Einschalt-/Start-Signal (~0,5–1,5 s) |
+| `all_cores_collected.mp3` | Alle 8 Reaktorkerne gesammelt — Ausgang aktiviert sich! | Markante Fanfare / Durchsage (~1–2 s) |
+| `escape_alarm.mp3` | Alarmsound während der Flucht zum Ausgang | **Loop-fähig** (Sirene / Bunker-Alarm) |
+| `countdown_tick.mp3` | Dringlicher Takt-Tick in den letzten 10 Sekunden | Sehr kurz (~0,1 s) |
+| `level_end.mp3` *(oder `victory.mp3`)* | Endsound — Level erfolgreich abgeschlossen! | Sieges-Jingle (~1–3 s) |
+| `player_hit.mp3` | Spieler erleidet HP-Schaden | Dumpfer Treffer (~0,2–0,4 s) |
+| `shield_hit.mp3` | Aktiver Schild fängt Treffer ab | Energie-Abpraller (Fallback: `player_hit`) |
+| `player_death.mp3` | Spieler stirbt oder Flucht-Countdown läuft ab (Explosion) | Dramatischer Abbruch (~1–2,5 s) |
+| `ambient_music.mp3` | Ruhige Untergrund-Hintergrundmusik (geringe Gefahr) | **Loop-fähig** (optional, ersetzt Synth-Ambient) |
+| `combat_music.mp3` | Dramatische Kampf-Musik bei vielen Bots im Quadranten / Flucht | **Loop-fähig** (Crossfade mit `ambient_music`) |
+
