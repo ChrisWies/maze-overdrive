@@ -637,3 +637,287 @@ kbd {
 .swatch.basalt { background: #363b47; }
 .swatch.half { background: #d9a441; }
 .swatch.crate { background: #9c6e3b; }
+
+/* =========================================================
+   Phase 3 Additions: Mission HUD, Core Ring, Compass, Modals
+   ========================================================= */
+
+.hit-edge {
+  position: fixed;
+  pointer-events: none;
+  z-index: 15;
+  opacity: 0;
+  transition: opacity 60ms linear;
+}
+.hit-edge.left {
+  top: 0; bottom: 0; left: 0; width: 120px;
+  background: linear-gradient(to right, rgba(255, 36, 58, 0.72), transparent);
+}
+.hit-edge.right {
+  top: 0; bottom: 0; right: 0; width: 120px;
+  background: linear-gradient(to left, rgba(255, 36, 58, 0.72), transparent);
+}
+.hit-edge.top {
+  left: 0; right: 0; top: 0; height: 100px;
+  background: linear-gradient(to bottom, rgba(255, 36, 58, 0.68), transparent);
+}
+.hit-edge.bottom {
+  left: 0; right: 0; bottom: 0; height: 100px;
+  background: linear-gradient(to top, rgba(255, 36, 58, 0.68), transparent);
+}
+
+#low-hp-pulse {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 14;
+  opacity: 0;
+  background: radial-gradient(circle at center, transparent 52%, rgba(220, 20, 44, 0.72) 100%);
+}
+
+#target-info.is-bot {
+  color: #ffb0b8;
+  border-color: rgba(255, 92, 108, 0.68);
+}
+
+/* Top-Center Mission HUD */
+#mission-hud {
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.mission-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.core-ring-host {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.core-seg {
+  stroke: rgba(127, 164, 196, 0.24);
+  transition: stroke 160ms ease;
+}
+.core-seg.is-lit {
+  stroke: #36f5ff;
+  filter: drop-shadow(0 0 3px rgba(54, 245, 255, 0.75));
+}
+.core-seg.is-complete {
+  stroke: #4aff9d;
+  filter: drop-shadow(0 0 4px rgba(74, 255, 157, 0.85));
+}
+
+.core-ring-count {
+  position: absolute;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.compass-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 96px;
+}
+
+.compass-arrow {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  color: #36f5ff;
+  background: rgba(54, 245, 255, 0.12);
+  border: 1px solid rgba(54, 245, 255, 0.42);
+  border-radius: 50%;
+  transition: transform 80ms linear, color 140ms ease;
+}
+.compass-arrow.is-exit {
+  color: #4aff9d;
+  background: rgba(74, 255, 157, 0.16);
+  border-color: rgba(74, 255, 157, 0.65);
+}
+
+.compass-meta {
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-mono);
+  line-height: 1.15;
+}
+.compass-label {
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+.compass-dist {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.compass-height {
+  font-size: 9px;
+  color: var(--accent);
+}
+
+.btn-mute {
+  appearance: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(127, 164, 196, 0.36);
+  background: rgba(54, 245, 255, 0.12);
+  color: var(--accent);
+  cursor: pointer;
+}
+.btn-mute.is-muted {
+  background: rgba(255, 77, 90, 0.16);
+  border-color: rgba(255, 77, 90, 0.48);
+  color: #ff9ba3;
+}
+
+.countdown-banner {
+  display: none;
+  width: 100%;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+  background: rgba(220, 38, 56, 0.24);
+  border: 1px solid rgba(255, 77, 90, 0.7);
+  color: #ffe2e5;
+}
+.countdown-banner.is-visible {
+  display: flex;
+}
+.countdown-banner.is-urgent {
+  animation: cdBlink 0.55s ease-in-out infinite alternate;
+}
+@keyframes cdBlink {
+  from { background: rgba(220, 38, 56, 0.26); }
+  to { background: rgba(255, 50, 70, 0.62); }
+}
+
+/* Shield Bar & Tracker LED */
+.shield-header {
+  margin-top: 8px;
+}
+.shield-val {
+  color: #6bc2ff;
+}
+.shield-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.shield-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #2563eb, #38bdf8);
+  transition: width 100ms ease;
+}
+
+.tracker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tracker-led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #36f5ff;
+  opacity: 0.2;
+  transition: transform 90ms ease, opacity 90ms ease;
+}
+.tracker-led.is-active {
+  transform: scale(1.35);
+  box-shadow: 0 0 8px #36f5ff;
+}
+
+/* Menu extras & End Modals */
+.difficulty-select {
+  padding: 8px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(127, 164, 196, 0.35);
+  background: rgba(6, 11, 18, 0.88);
+  color: var(--text-main);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+
+.menu-secondary-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.menu-secondary-row .btn {
+  flex: 1;
+}
+
+.end-card {
+  max-width: 440px;
+}
+.menu-kicker.is-danger {
+  color: #ff6b78;
+}
+.menu-kicker.is-victory {
+  color: #4aff9d;
+}
+
+.end-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 16px;
+  padding: 12px 14px;
+  margin-bottom: 18px;
+  border-radius: 8px;
+  background: rgba(6, 11, 18, 0.7);
+  border: 1px solid rgba(127, 164, 196, 0.22);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+.end-stats-grid > div:nth-child(odd) {
+  color: var(--text-muted);
+}
+.end-stats-grid > div:nth-child(even) {
+  font-weight: 700;
+  text-align: right;
+  color: var(--text-main);
+}
+
+.end-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.end-actions .btn-primary {
+  margin-bottom: 0;
+}
+
+.swatch.core { background: #36f5ff; }
+.swatch.exit { background: #4aff9d; }
+.swatch.spawner { background: #c05cff; }
+.swatch.bot { background: #ff4d5a; }

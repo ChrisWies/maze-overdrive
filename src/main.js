@@ -1,7 +1,7 @@
 /**
- * MazeOverdrive — Phase 2 Main Bootstrapper
- * Wires balanceConfig, weaponsRegistry, mazeGenerator, worldRenderer,
- * playerController, weapons, and minimap.
+ * MazeOverdrive — Phase 3 Main Bootstrapper
+ * Wires all ES modules: balanceConfig, weaponsRegistry, mazeGenerator, worldRenderer,
+ * playerController, weapons, botManager, items, audio, minimap, and ui.
  */
 
 import * as balanceConfig from './config/balanceConfig.js';
@@ -10,57 +10,11 @@ import * as mazeGenerator from './world/mazeGenerator.js';
 import * as worldRenderer from './world/worldRenderer.js';
 import * as playerController from './gameplay/playerController.js';
 import * as weapons from './gameplay/weapons.js';
+import * as botManager from './gameplay/botManager.js';
+import * as items from './gameplay/items.js';
+import * as audio from './audio/audio.js';
 import * as minimap from './ui/minimap.js';
-
-const TILE_LABELS = {
-  concrete: 'Stahlbeton',
-  soft: 'Sandstein',
-  brick: 'Roter Ziegel',
-  basalt: 'Panzer-Basalt',
-  magnet: 'Magnet-Stein',
-  half: 'Halbhohe Deckung',
-  crate: 'Vorrats-Kiste',
-};
-
-const ui = {
-  canvasHost: document.getElementById('game-canvas-host'),
-  menuOverlay: document.getElementById('menu-overlay'),
-  seedInput: document.getElementById('seed-input'),
-  btnRandomSeed: document.getElementById('btn-random-seed'),
-  btnLoadSeed: document.getElementById('btn-load-seed'),
-  btnPlay: document.getElementById('btn-play'),
-  btnCloseOverview: document.getElementById('btn-close-overview'),
-  minimapCanvas: document.getElementById('minimap-canvas'),
-  overviewCanvas: document.getElementById('overview-canvas'),
-  overviewModal: document.getElementById('overview-modal'),
-  floorTab: document.getElementById('floor-tab'),
-  overviewFloorLabel: document.getElementById('overview-floor-label'),
-  overviewSeed: document.getElementById('overview-seed'),
-  overviewExplored: document.getElementById('overview-explored'),
-  statFps: document.getElementById('stat-fps'),
-  statFrame: document.getElementById('stat-frame'),
-  statDraws: document.getElementById('stat-draws'),
-  statChunks: document.getElementById('stat-chunks'),
-  statSeed: document.getElementById('stat-seed'),
-  statFloor: document.getElementById('stat-floor'),
-  statPos: document.getElementById('stat-pos'),
-  statStance: document.getElementById('stat-stance'),
-  statExplored: document.getElementById('stat-explored'),
-  statDestroyed: document.getElementById('stat-destroyed'),
-  statRicochets: document.getElementById('stat-ricochets'),
-  statHp: document.getElementById('stat-hp'),
-  hpBarFill: document.getElementById('hp-bar-fill'),
-  hitVignette: document.getElementById('hit-vignette'),
-  crosshair: document.getElementById('crosshair'),
-  targetInfo: document.getElementById('target-info'),
-  hudToast: document.getElementById('hud-toast'),
-  ricochetBadge: document.getElementById('ricochet-badge'),
-  weaponSlots: Array.from(document.querySelectorAll('.weapon-slot')),
-  ammoClub: document.getElementById('ammo-club'),
-  ammoPistol: document.getElementById('ammo-pistol'),
-  ammoMg: document.getElementById('ammo-mg'),
-  ammoLaser: document.getElementById('ammo-laser'),
-};
+import * as ui from './ui/ui.js';
 
 let levelData = null;
 let paused = true;
@@ -70,19 +24,17 @@ let fpsFrames = 0;
 let telemetryTimer = 0;
 let currentFps = 0;
 let currentFrameMs = 0;
-let toastTimer = 0;
 
-function showToast(msg, isWarn = false, duration = 2.0) {
-  if (!ui.hudToast || !msg) return;
-  ui.hudToast.textContent = msg;
-  ui.hudToast.classList.toggle('is-warn', isWarn);
-  ui.hudToast.classList.add('is-visible');
-  toastTimer = duration;
-}
+let activeWorldId = 1;
+let activeLevelNum = 1;
+let activeDifficulty = 'medium';
+let retriesLeft = balanceConfig.CORE_LOOP_CONFIG.maxLevelRetries ?? 3;
+let savedSkillXp = 0;
+let savedSkillScore = 0;
 
 function setPaused(nextPaused) {
-  paused = nextPaused;
-  ui.menuOverlay.classList.toggle('is-open', paused);
+  paused = Boolean(nextPaused);
+  ui.setMenuOpen(paused && items.getState().phase === 'playing');
   if (paused) {
     weapons.setFiring(false);
     playerController.clearInputs();
@@ -90,137 +42,230 @@ function setPaused(nextPaused) {
   }
 }
 
-function updateCombatHud(playerState, weaponsState) {
-  // Vitality HP bar & hit vignette
-  const hp = Math.round(playerState.hp);
-  const maxHp = Math.round(playerState.maxHp);
-  const hpPct = maxHp > 0 ? Math.max(0, Math.min(100, (playerState.hp / playerState.maxHp) * 100)) : 0;
-  ui.statHp.textContent = `${hp} / ${maxHp}`;
-  ui.hpBarFill.style.width = `${hpPct}%`;
-  ui.hpBarFill.classList.toggle('is-low', hpPct <= 30);
-
-  const hitDur = balanceConfig.WEAPONS_CONFIG.hitFlashDuration || 0.35;
-  ui.hitVignette.style.opacity = playerState.lastHitTimer > 0
-    ? String(Math.min(1, (playerState.lastHitTimer / hitDur) * 0.9))
-    : '0';
-
-  // Weapon bar active state & ammo
-  for (const btn of ui.weaponSlots) {
-    const slot = Number(btn.dataset.slot);
-    btn.classList.toggle('is-active', slot === weaponsState.activeSlot);
-  }
-  ui.ammoClub.textContent = '∞';
-  ui.ammoPistol.textContent = String(Math.floor(weaponsState.ammo.pistol ?? 0));
-  ui.ammoMg.textContent = String(Math.floor(weaponsState.ammo.mg ?? 0));
-  ui.ammoLaser.textContent = String(Math.floor(weaponsState.ammo.laser ?? 0));
-
-  // Crosshair & target readout
-  const target = weaponsState.targetInfo;
-  const preview = weaponsState.ricochetPreview;
-  const selfRisk = Boolean(preview?.selfHitRisk);
-  const isConcretePreview = Boolean(preview?.active);
-
-  ui.crosshair.classList.toggle('is-concrete', isConcretePreview && !selfRisk);
-  ui.crosshair.classList.toggle('is-danger', selfRisk);
-  ui.ricochetBadge.classList.toggle('is-visible', isConcretePreview);
-  ui.ricochetBadge.classList.toggle('is-danger', selfRisk);
-  ui.ricochetBadge.textContent = selfRisk ? 'EIGENTREFFER!' : 'RICOCHET 3×';
-
-  if (target && target.dist <= 32 && !paused && !minimap.isOverviewOpen()) {
-    const label = TILE_LABELS[target.tileName] || target.tileName;
-    let text = `${label} · ${Math.ceil(target.hp)}/${target.maxHp} HP`;
-    if (target.isConcrete) {
-      text = selfRisk
-        ? `${label} · Querschläger trifft dich!`
-        : `${label} · 3× Abpraller`;
-    } else if (target.isCrate) {
-      text = `${label} · Nur Laserkeule [1]`;
-    }
-    ui.targetInfo.textContent = text;
-    ui.targetInfo.classList.add('is-visible');
-    ui.targetInfo.classList.toggle('is-concrete', target.isConcrete && !selfRisk);
-    ui.targetInfo.classList.toggle('is-danger', selfRisk);
-    ui.targetInfo.classList.toggle('is-crate', target.isCrate);
-  } else {
-    ui.targetInfo.classList.remove('is-visible', 'is-concrete', 'is-danger', 'is-crate');
-  }
-
-  ui.statDestroyed.textContent = String(weaponsState.stats.blocksDestroyed);
-  ui.statRicochets.textContent = String(weaponsState.stats.ricochets);
-}
-
-function updateTelemetryDom(playerState, stats) {
-  const floorLabel = balanceConfig.FLOOR_COLORS[playerState.floorIndex]?.label ?? `E${playerState.floorIndex + 1}`;
-  const grid = balanceConfig.worldToGrid(playerState.x, playerState.z);
-  const exploredPct = `${Math.round(minimap.getExploredRatio(playerState.floorIndex) * 100)}%`;
-
-  ui.statFps.textContent = currentFps > 0 ? String(Math.round(currentFps)) : '--';
-  ui.statFrame.textContent = currentFrameMs > 0 ? `${currentFrameMs.toFixed(1)} ms` : '-- ms';
-  ui.statDraws.textContent = String(stats.drawCalls);
-  ui.statChunks.textContent = `${stats.visibleChunks}/${stats.totalChunks}`;
-  ui.statSeed.textContent = levelData.seed;
-  ui.statFloor.textContent = floorLabel;
-  ui.statPos.textContent = `${grid.gx}, ${grid.gz}`;
-  ui.statStance.textContent = playerController.getStanceLabel();
-  ui.statExplored.textContent = exploredPct;
-
-  ui.overviewFloorLabel.textContent = floorLabel;
-  ui.overviewSeed.textContent = levelData.seed;
-  ui.overviewExplored.textContent = exploredPct;
+function handleToggleMute() {
+  audio.unlock();
+  const muted = audio.toggleMute();
+  ui.syncMuteButtons(muted);
+  ui.showToast(muted ? 'Ton stummgeschaltet' : 'Ton aktiviert', false, 1.2);
 }
 
 function handlePlayerHit(dmg, meta = {}) {
   const res = playerController.applyDamage(dmg, meta);
+  audio.playPlayerHit(dmg >= 14);
   if (meta.source === 'ricochet') {
-    showToast(`Querschläger-Eigentraffer! -${dmg} HP`, true, 1.4);
+    ui.showToast(`Querschläger-Eigentreffer! -${Math.round(dmg)} HP`, true, 1.4);
   }
-  if (res.zeroHp) {
-    showToast('Lebenspunkte bei 0 — Respawn mit vollen HP!', true, 2.4);
-    playerController.resetHp();
-    if (levelData?.spawn) {
-      const s = playerController.getState();
-      playerController.importState({
-        ...s,
-        x: levelData.spawn.x,
-        y: levelData.spawn.y ?? 0,
-        z: levelData.spawn.z,
-        yaw: levelData.spawn.yaw ?? 0,
-        hp: s.maxHp,
-      });
-    }
+  if (res.zeroHp && items.getState().phase === 'playing') {
+    items.setPhase('dead');
+    playerController.setDead(true);
+    weapons.setFiring(false);
+    playerController.clearInputs();
+    playerController.exitLock();
+    audio.playPlayerDeath();
+    audio.setMusicMode('off');
+    ui.showGameOver({
+      cause: 'dead',
+      retriesLeft,
+      stats: botManager.getState().stats,
+      itemsState: items.getState(),
+      playerState: playerController.getState(),
+    });
   }
 }
 
-function loadLevel(seedStr) {
-  const cleaned = (seedStr || '').trim() || mazeGenerator.formatCampaignSeed(1, 1);
-  levelData = mazeGenerator.init({ worldId: 1, level: 1, difficulty: 'medium', seed: cleaned });
-  ui.seedInput.value = levelData.seed;
+function handleBotHit(botId, dmg, meta = {}) {
+  const res = botManager.damageBot(botId, dmg, meta);
+  if (res.killed) {
+    const gained = playerController.addXp(res.xp);
+    audio.playBotDestroyed(res.botType, res.point, playerController.getState());
+    if (res.dropAmmo) {
+      const kind = res.dropAmmo.weaponId === 'laser'
+        ? 'ammo_laser'
+        : res.dropAmmo.weaponId === 'pistol'
+          ? 'ammo_pistol'
+          : 'ammo_mg';
+      items.spawnDrop({
+        kind,
+        x: res.point.x,
+        y: 0,
+        z: res.point.z,
+        floorIndex: res.floorIndex ?? 0,
+        payload: { weaponId: res.dropAmmo.weaponId, ammo: { [res.dropAmmo.weaponId]: res.dropAmmo.amount } },
+      });
+    }
+    if (res.dropMedkit) {
+      items.spawnDrop({
+        kind: 'medkit_small',
+        x: res.point.x + 0.45,
+        y: 0,
+        z: res.point.z,
+        floorIndex: res.floorIndex ?? 0,
+        payload: { heal: res.dropMedkit.heal },
+      });
+    }
+    const label = res.botType === 'elite' ? 'ELITE' : res.botType === 'hunter' ? 'HUNTER' : 'SCOUT';
+    ui.showToast(`${label} eliminiert! +${gained} XP${res.headshot ? ' (Kopftreffer!)' : ''}`, false, 1.8);
+  }
+  return res;
+}
+
+function handleSpawnerHit(spawnerId, dmg) {
+  const res = botManager.damageSpawner(spawnerId, dmg);
+  if (res.destroyed) {
+    const gained = playerController.addXp(res.xp);
+    audio.playBotDestroyed('elite', res.point, playerController.getState());
+    if (res.ammoDrop) {
+      items.spawnDrop({
+        kind: 'ammo_mg',
+        x: res.point.x,
+        y: 0,
+        z: res.point.z,
+        floorIndex: res.floorIndex ?? 0,
+        payload: { weaponId: 'mg', ammo: { ...res.ammoDrop } },
+      });
+    }
+    ui.showToast(`Bot-Zentrale zerstört! +${gained} XP (+Munition)`, false, 2.4);
+  }
+  return res;
+}
+
+function loadLevel(seedStr, opts = {}) {
+  const cleaned = (seedStr || '').trim() || mazeGenerator.formatCampaignSeed(activeWorldId, activeLevelNum);
+  const parsed = mazeGenerator.parseCampaignSeed(cleaned);
+  if (opts.worldId !== undefined) activeWorldId = opts.worldId;
+  else if (parsed) activeWorldId = parsed.worldId;
+  if (opts.level !== undefined) activeLevelNum = opts.level;
+  else if (parsed) activeLevelNum = parsed.level;
+  if (opts.difficulty) activeDifficulty = opts.difficulty;
+  else activeDifficulty = ui.getDifficultyValue() || activeDifficulty;
+
+  if (opts.resetRetries !== false) {
+    retriesLeft = balanceConfig.CORE_LOOP_CONFIG.maxLevelRetries ?? 3;
+  }
+
+  levelData = mazeGenerator.generateLevel({
+    worldId: opts.worldId ?? parsed?.worldId ?? activeWorldId,
+    level: opts.level ?? parsed?.level ?? activeLevelNum,
+    difficulty: activeDifficulty,
+    seed: cleaned,
+  });
+
+  ui.setSeedInputValue(levelData.seed);
+  ui.setDifficultyValue(activeDifficulty);
+  ui.hideEndModals();
 
   if (!worldRenderer.getDomElement()) {
-    worldRenderer.init(ui.canvasHost, levelData);
+    worldRenderer.init(document.getElementById('game-canvas-host'), levelData);
   } else {
     worldRenderer.rebuildLevel(levelData);
   }
 
   playerController.init(levelData);
+  // Carry XP/score from previous level unless explicitly reset
+  if (opts.resetProgress) {
+    savedSkillXp = 0;
+    savedSkillScore = 0;
+  }
+  if (savedSkillXp > 0 || savedSkillScore > 0) {
+    const ps = playerController.getState();
+    playerController.importState({ ...ps, xp: savedSkillXp, score: savedSkillScore });
+  }
+
   weapons.init(levelData, { includeP2Showcase: true });
+  items.init(levelData);
+  botManager.init(levelData);
   minimap.setLevel(levelData);
   minimap.toggleOverview(false);
+  audio.setMusicMode('explore');
 
-  const playerState = playerController.getState();
-  const weaponsState = weapons.getState();
+  const ps = playerController.getState();
+  const ws = weapons.getState();
+  const bs = botManager.getState();
+  const is = items.getState();
   playerController.syncCamera(worldRenderer.getCamera());
-  minimap.update(0, { playerState });
-  worldRenderer.update(0.016, { playerState, weaponsState });
-  updateTelemetryDom(playerState, worldRenderer.getRenderStats());
-  updateCombatHud(playerState, weaponsState);
+  minimap.update(0, { playerState: ps, botsState: bs, itemsState: is });
+  worldRenderer.update(0.016, { playerState: ps, weaponsState: ws, botsState: bs, itemsState: is });
+  ui.update(0, {
+    playerState: ps,
+    weaponsState: ws,
+    itemsState: is,
+    compassTarget: items.getCompassTarget(ps),
+    paused,
+    overviewOpen: minimap.isOverviewOpen(),
+  });
+  ui.updateTelemetry({
+    levelData,
+    playerState: ps,
+    renderStats: worldRenderer.getRenderStats(),
+    exploredRatio: minimap.getExploredRatio(ps.floorIndex),
+    fps: currentFps,
+    frameMs: currentFrameMs,
+    botsState: bs,
+    retriesLeft,
+  });
+}
+
+function handleRetryLevel() {
+  audio.unlock();
+  if (retriesLeft <= 0) {
+    ui.showToast('Keine Versuche mehr — starte Neues Spiel!', true, 2.0);
+    handleNewGame();
+    return;
+  }
+  retriesLeft -= 1;
+  loadLevel(levelData.seed, {
+    worldId: levelData.worldId,
+    level: levelData.level,
+    difficulty: activeDifficulty,
+    resetRetries: false,
+  });
+  setPaused(false);
+  playerController.requestLock();
+  ui.showToast(`Level neu gestartet (${retriesLeft}/3 Versuche übrig)`, false, 2.0);
+}
+
+function handleNewGame() {
+  audio.unlock();
+  activeWorldId = 1;
+  activeLevelNum = 1;
+  loadLevel(mazeGenerator.formatCampaignSeed(1, 1), {
+    worldId: 1,
+    level: 1,
+    difficulty: activeDifficulty,
+    resetRetries: true,
+    resetProgress: true,
+  });
+  setPaused(false);
+  playerController.requestLock();
+}
+
+function handleNextLevel() {
+  audio.unlock();
+  const ps = playerController.getState();
+  savedSkillXp = ps.xp;
+  savedSkillScore = ps.score;
+  activeLevelNum = Math.min(100, (levelData?.level ?? activeLevelNum) + 1);
+  activeWorldId = levelData?.worldId ?? activeWorldId;
+  const nextSeed = mazeGenerator.formatCampaignSeed(activeWorldId, activeLevelNum);
+  loadLevel(nextSeed, {
+    worldId: activeWorldId,
+    level: activeLevelNum,
+    difficulty: activeDifficulty,
+    resetRetries: true,
+    resetProgress: false,
+  });
+  setPaused(false);
+  playerController.requestLock();
+  const fl = levelData.floors[0];
+  ui.showToast(`Level ${activeLevelNum} gestartet (${fl.w}×${fl.h})`, false, 2.2);
 }
 
 function bindEvents() {
   const domEl = worldRenderer.getDomElement();
   playerController.bindDom(domEl, {
-    isPaused: () => paused || minimap.isOverviewOpen(),
+    isPaused: () => paused || minimap.isOverviewOpen() || items.getState().phase !== 'playing',
     onEscape: () => {
+      if (items.getState().phase !== 'playing') return;
       if (minimap.isOverviewOpen()) {
         minimap.toggleOverview(false);
         return;
@@ -228,13 +273,18 @@ function bindEvents() {
       setPaused(!paused);
     },
     onToggleOverview: () => {
+      if (items.getState().phase !== 'playing') return;
       weapons.setFiring(false);
       minimap.toggleOverview();
-      minimap.update(0, { playerState: playerController.getState() });
-      updateTelemetryDom(playerController.getState(), worldRenderer.getRenderStats());
+      minimap.update(0, {
+        playerState: playerController.getState(),
+        botsState: botManager.getState(),
+        itemsState: items.getState(),
+      });
     },
     onFireStart: () => {
-      if (paused || minimap.isOverviewOpen()) return;
+      audio.unlock();
+      if (paused || minimap.isOverviewOpen() || items.getState().phase !== 'playing') return;
       playerController.requestLock();
       weapons.setFiring(true);
     },
@@ -243,45 +293,18 @@ function bindEvents() {
     },
     onSelectSlot: (slot) => {
       weapons.selectSlot(slot);
-      updateCombatHud(playerController.getState(), weapons.getState());
     },
     onCycleWeapon: (delta) => {
       weapons.cycleWeapon(delta);
-      updateCombatHud(playerController.getState(), weapons.getState());
     },
   });
 
-  for (const btn of ui.weaponSlots) {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const slot = Number(btn.dataset.slot);
-      weapons.selectSlot(slot);
-      updateCombatHud(playerController.getState(), weapons.getState());
-    });
-  }
-
-  ui.btnPlay.addEventListener('click', () => {
-    setPaused(false);
-    minimap.toggleOverview(false);
-    playerController.requestLock();
-  });
-
-  ui.btnRandomSeed.addEventListener('click', () => {
-    ui.seedInput.value = mazeGenerator.createRandomSeed();
-  });
-
-  ui.btnLoadSeed.addEventListener('click', () => {
-    loadLevel(ui.seedInput.value);
-  });
-
-  ui.seedInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      loadLevel(ui.seedInput.value);
+  window.addEventListener('keydown', (e) => {
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.code === 'KeyN' && !e.repeat) {
+      handleToggleMute();
     }
-  });
-
-  ui.btnCloseOverview.addEventListener('click', () => {
-    minimap.toggleOverview(false);
   });
 }
 
@@ -296,40 +319,179 @@ function frame(now) {
   fpsFrames += 1;
   telemetryTimer += rawDtMs;
 
-  if (toastTimer > 0) {
-    toastTimer -= dt;
-    if (toastTimer <= 0) {
-      ui.hudToast.classList.remove('is-visible');
-    }
-  }
+  const isStatePlaying = items.getState().phase === 'playing';
+  const activeInputAllowed = !paused && !minimap.isOverviewOpen() && isStatePlaying;
 
-  const activeInputAllowed = !paused && !minimap.isOverviewOpen();
-  const playerState = playerController.update(dt, { paused: !activeInputAllowed });
+  // 1. Player update + footstep sound
+  const playerState = playerController.update(dt, { paused: !activeInputAllowed && !playerController.getState().dead });
+  if (activeInputAllowed) {
+    playerController.resolveEntityCollisions(botManager.getCollidableEntities());
+  }
+  const stepEv = playerController.consumeStepEvent();
+  if (stepEv && activeInputAllowed) {
+    audio.playPlayerStep(stepEv.crouched);
+  }
   playerController.syncCamera(worldRenderer.getCamera());
 
+  // 2. Weapons update (now checks bots & spawner hit cylinders!)
   const aimRay = playerController.getAimRay();
   const weaponEvents = weapons.update(dt, {
     levelData,
-    playerState,
+    playerState: playerController.getState(),
     aimRay,
     paused: !activeInputAllowed,
+    bots: botManager.getHitTargets(playerState.floorIndex),
+    spawners: botManager.getSpawnerHitTargets(playerState.floorIndex),
+    onBotHit: handleBotHit,
+    onSpawnerHit: handleSpawnerHit,
     onPlayerHit: handlePlayerHit,
   });
 
+  // Weapon audio triggers
+  for (const s of weaponEvents.shotsFired || []) {
+    audio.playWeaponFire(s.weaponId);
+  }
+  for (const b of weaponEvents.concreteBounces || []) {
+    audio.playRicochet(b.point, playerState);
+  }
+  if (weaponEvents.wallDestroyed?.length > 0) {
+    audio.playWallHit(true, weaponEvents.wallDestroyed[0].point, playerState);
+  } else if (weaponEvents.wallHits?.length > 0) {
+    audio.playWallHit(false, weaponEvents.wallHits[0].point, playerState);
+  }
   if (weaponEvents.notices?.length > 0) {
-    showToast(weaponEvents.notices[0], false, 2.0);
+    ui.showToast(weaponEvents.notices[0], false, 2.0);
   }
 
-  const freshPlayerState = playerController.getState();
-  const weaponsState = weapons.getState();
-  minimap.update(dt, { playerState: freshPlayerState });
+  // 3. Items / Cores / Countdown update
+  const itemEvents = items.update(dt, {
+    playerState: playerController.getState(),
+    paused: !activeInputAllowed,
+    onHeal: (amt) => playerController.heal(amt),
+    onAddShield: (amt, cap) => playerController.addShield(amt, cap),
+    onRefillAmmo: (map) => {
+      weapons.refillAmmo(map);
+      return true;
+    },
+    onAddXp: (amt, bonus) => playerController.addXp(amt, bonus),
+  });
+
+  for (const c of itemEvents.coresCollected || []) {
+    audio.playPickup('core', c.index);
+  }
+  for (const _p of itemEvents.pickupsCollected || []) {
+    audio.playPickup('item');
+  }
+  for (const _d of itemEvents.dispensersUsed || []) {
+    audio.playPickup('dispenser');
+  }
+  if (itemEvents.trackerPing) {
+    ui.triggerTrackerLed();
+    audio.playTrackerPing(itemEvents.trackerPing.intensity);
+  }
+  if (itemEvents.countdownStarted) {
+    audio.setMusicMode('countdown');
+  }
+  if (itemEvents.notices?.length > 0) {
+    ui.showToast(itemEvents.notices[0], itemEvents.countdownStarted || itemEvents.mazeExploded, 2.6);
+  }
+  if (itemEvents.mazeExploded) {
+    playerController.setDead(true);
+    playerController.triggerScreenShake(0.6);
+    weapons.setFiring(false);
+    playerController.clearInputs();
+    playerController.exitLock();
+    audio.playPlayerDeath();
+    audio.setMusicMode('off');
+    ui.showGameOver({
+      cause: 'exploded',
+      retriesLeft,
+      stats: botManager.getState().stats,
+      itemsState: items.getState(),
+      playerState: playerController.getState(),
+    });
+  } else if (itemEvents.levelVictory) {
+    weapons.setFiring(false);
+    playerController.clearInputs();
+    playerController.exitLock();
+    audio.playVictory();
+    audio.setMusicMode('off');
+    const nextLv = Math.min(100, (levelData?.level ?? 1) + 1);
+    const nextSz = balanceConfig.getLevelSize(levelData?.worldId ?? 1, nextLv);
+    ui.showVictory({
+      level: levelData?.level ?? 1,
+      nextLevel: nextLv,
+      nextSize: nextSz,
+      escapeBonus: itemEvents.levelVictory.escapeBonus,
+      elapsedTime: itemEvents.levelVictory.elapsedTime,
+      botStats: botManager.getState().stats,
+      weaponStats: weapons.getState().stats,
+      playerState: playerController.getState(),
+    });
+  }
+
+  // 4. Bot Manager AI + Spawners + Projectiles
+  const freshItemsState = items.getState();
+  const botEvents = botManager.update(dt, {
+    levelData,
+    playerState: playerController.getState(),
+    paused: !activeInputAllowed,
+    countdownActive: freshItemsState.countdownActive,
+    pickups: items.getAvailablePickups(playerState.floorIndex),
+    onBotConsumePickup: (id) => items.consumePickupByBot(id),
+    onPlayerHit: handlePlayerHit,
+  });
+
+  const listener = playerController.getState();
+  for (const a of botEvents.botAlerts || []) {
+    audio.playBotAlert(a.type, a, listener);
+  }
+  for (const s of botEvents.botShots || []) {
+    audio.playWeaponFire(s.weaponId, s, listener);
+  }
+  for (const st of botEvents.botSteps || []) {
+    audio.playBotStep(st.type, st, listener);
+  }
+  for (const sp of botEvents.spawnerSpawns || []) {
+    audio.playSpawnerSpawn(sp, listener);
+    ui.showToast('Bot-Zentrale hat einen neuen Scout erzeugt!', true, 1.8);
+  }
+
+  // 5. Audio, Minimap, Renderer, UI
+  const freshPlayer = playerController.getState();
+  const freshWeapons = weapons.getState();
+  const freshBots = botManager.getState();
+  const finalItems = items.getState();
+
+  audio.update(dt, {
+    paused: !activeInputAllowed,
+    countdownActive: finalItems.countdownActive && finalItems.phase === 'playing',
+    countdownRemaining: finalItems.countdownRemaining,
+    playerState: freshPlayer,
+  });
+
+  minimap.update(dt, {
+    playerState: freshPlayer,
+    botsState: freshBots,
+    itemsState: finalItems,
+  });
+
   worldRenderer.update(dt, {
-    playerState: freshPlayerState,
-    weaponsState,
+    playerState: freshPlayer,
+    weaponsState: freshWeapons,
+    botsState: freshBots,
+    itemsState: finalItems,
     weaponEvents,
   });
 
-  updateCombatHud(freshPlayerState, weaponsState);
+  ui.update(dt, {
+    playerState: freshPlayer,
+    weaponsState: freshWeapons,
+    itemsState: finalItems,
+    compassTarget: items.getCompassTarget(freshPlayer),
+    paused,
+    overviewOpen: minimap.isOverviewOpen(),
+  });
 
   if (telemetryTimer >= 250) {
     currentFrameMs = fpsAccMs / Math.max(1, fpsFrames);
@@ -337,44 +499,95 @@ function frame(now) {
     fpsAccMs = 0;
     fpsFrames = 0;
     telemetryTimer = 0;
-    updateTelemetryDom(freshPlayerState, worldRenderer.getRenderStats());
+    ui.updateTelemetry({
+      levelData,
+      playerState: freshPlayer,
+      renderStats: worldRenderer.getRenderStats(),
+      exploredRatio: minimap.getExploredRatio(freshPlayer.floorIndex),
+      fps: currentFps,
+      frameMs: currentFrameMs,
+      botsState: freshBots,
+      retriesLeft,
+    });
   }
 }
 
 function boot() {
   balanceConfig.init();
   weaponsRegistry.init();
+  audio.init();
+
   minimap.init(
     {
-      minimapCanvas: ui.minimapCanvas,
-      overviewCanvas: ui.overviewCanvas,
-      overviewModal: ui.overviewModal,
-      floorTabEl: ui.floorTab,
+      minimapCanvas: document.getElementById('minimap-canvas'),
+      overviewCanvas: document.getElementById('overview-canvas'),
+      overviewModal: document.getElementById('overview-modal'),
+      floorTabEl: document.getElementById('floor-tab'),
     },
     null,
   );
 
-  const initialSeed = mazeGenerator.formatCampaignSeed(1, 1);
-  loadLevel(initialSeed);
-  bindEvents();
+  ui.init({
+    onPlay: () => {
+      audio.unlock();
+      setPaused(false);
+      minimap.toggleOverview(false);
+      playerController.requestLock();
+    },
+    onRandomSeed: () => {
+      ui.setSeedInputValue(mazeGenerator.createRandomSeed());
+    },
+    onLoadSeed: (seedVal) => {
+      audio.unlock();
+      loadLevel(seedVal, { resetRetries: true, resetProgress: false });
+    },
+    onDifficultyChange: (diff) => {
+      activeDifficulty = diff;
+    },
+    onCloseOverview: () => {
+      minimap.toggleOverview(false);
+    },
+    onToggleMute: handleToggleMute,
+    onRetryLevel: handleRetryLevel,
+    onNewGame: handleNewGame,
+    onNextLevel: handleNextLevel,
+    onSelectSlot: (slot) => {
+      weapons.selectSlot(slot);
+    },
+  });
 
-  // Read-only / inspection handle for automated browser verification and future DevTools
+  const initialSeed = mazeGenerator.formatCampaignSeed(1, 1);
+  loadLevel(initialSeed, { worldId: 1, level: 1, difficulty: 'medium' });
+  bindEvents();
+  ui.syncMuteButtons(audio.isMuted());
+
   window.__MAZE_OVERDRIVE__ = {
-    version: '0.2.0-p2',
+    version: '0.3.0-p3',
     getState: () => ({
       paused,
       overviewOpen: minimap.isOverviewOpen(),
       seed: levelData?.seed,
+      worldId: levelData?.worldId,
+      level: levelData?.level,
+      size: levelData?.floors?.[0]?.w,
       spawn: levelData?.spawn,
+      exit: levelData?.exit,
+      retriesLeft,
       player: playerController.getState(),
       weapons: weapons.getState(),
+      bots: botManager.getState(),
+      items: items.getState(),
+      compass: items.getCompassTarget(playerController.getState()),
       stance: playerController.getStanceLabel(),
       renderStats: worldRenderer.getRenderStats(),
       exploredRatio: minimap.getExploredRatio(),
+      muted: audio.isMuted(),
     }),
     loadLevel,
     setPaused,
     toggleOverview: (force) => minimap.toggleOverview(force),
+    retryLevel: handleRetryLevel,
+    nextLevel: handleNextLevel,
     modules: {
       balanceConfig,
       weaponsRegistry,
@@ -382,7 +595,11 @@ function boot() {
       worldRenderer,
       playerController,
       weapons,
+      botManager,
+      items,
+      audio,
       minimap,
+      ui,
     },
   };
 

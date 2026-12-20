@@ -12,7 +12,7 @@ Dieses Dokument protokolliert den aktuellen Entwicklungs- und Teststatus pro Mod
 | **P0** | Spezifikation, Repo & Architektur-Setup | `docs/*`, `BUILD_STATUS.md`, `README.md` | `[x] Fertig` | – | `[x]` |
 | **P1** | Grundgerüst, Seed-Generator, Chunked Renderer & Steuerung | `balanceConfig.js`, `mazeGenerator.js`, `worldRenderer.js`, `playerController.js`, `minimap.js` | `[x] Fertig` | `[x]` | `[x]` |
 | **P2** | Datengetriebene Waffen, Wand-HP/Zerstörung & Querschläger | `weaponsRegistry.js`, `weapons.js`, `start.bat`, `scripts/start-dev.mjs` | `[x] Fertig` | `[x]` | `[x]` |
-| **P3** | 3 Bot-Typen, Spawner-Zentralen, Stereo-Audio & Core-Loop | `botManager.js`, `audio.js`, `ui.js` | `[ ] Offen` | `[ ]` | `[ ]` |
+| **P3** | 3 Bot-Typen, Spawner-Zentralen, Stereo-Audio & Core-Loop | `botManager.js`, `items.js`, `audio.js`, `ui.js`, `20×20 (+5/Level)` | `[x] Fertig` | `[x]` | `[x]` |
 | **P4** | 3D-Etagen, Fallen, Magnete, Drohnen, Zeit-Items, Schulter-Slots | `mazeGenerator.js`, `items.js`, `playerController.js` | `[ ] Offen` | `[ ]` | `[ ]` |
 | **P5** | IndexedDB Save/Resume, Statistik, 10 Welten, Dev-Mode & Hybrid-Editor | `saveManager.js`, `devMode.js`, `editor.js` | `[ ] Offen` | `[ ]` | `[ ]` |
 
@@ -63,5 +63,28 @@ Dieses Dokument protokolliert den aktuellen Entwicklungs- und Teststatus pro Mod
   - Waffenwechsel per `1–4` (`Laserkeule` `∞`, `Pistole` `48`, `MG` `150`, `Laser` `150`) und Voxel-Viewmodels verifiziert.
   - Schießen mit Pistole (`48 → 44`), MG (`150 → 148`, `Panzer-Basalt` `150/150 → 128/150 HP`), Laser (`150 → 145`, Cyan-Laserstrahl sichtbar, `Panzer-Basalt` → `103/150 HP` inkl. Riss-Overlay).
   - Performance-Telemetrie: `40–44` Draw Calls, `12/16` sichtbare Chunks (`~3 FPS` im Headless-Software-WebGL, auf realer GPU unkritisch).
-- **Offen:** Start von **Phase 3** (`botManager.js`, `audio.js`, `ui.js`, 8 Reaktorkerne, Kompass & Flucht-Countdown) nach Freigabe.
+
+### Phase 3 — `20×20` (+5/Level), Bots, Bot-Zentralen, Stereo-Audio & Core-Loop
+- **Erledigt (neue/aktualisierte Dateien):**
+  - `src/config/balanceConfig.js` (Startgröße `20×20`, `sizeStep: 5`, angepasste `WORLDS[1..10]`, `getLevelSize()`, erweiterte `BOT_STATS`, `BOT_AI_CONFIG`, `SPAWNER_CONFIG`, `CORE_LOOP_CONFIG`, `AUDIO_CONFIG`)
+  - `src/world/mazeGenerator.js` (`parseCampaignSeed()`, skaliertes Hallen-/Cluster-/Vault-Setup ab `20×20`, garantierte 8 `candidateCoreSpawns` + `exit`-Ausgangsportal inkl. Serialisierung)
+  - `src/gameplay/playerController.js` (`heal()`, `addShield()`, `addXp()`, `triggerScreenShake()`, `setDead()`, `consumeStepEvent()`, Richtungs-Trefferwinkel, Todes-Kipp-Animation, statische & dynamische Entity-Kollision mit Wand-Re-Clamp)
+  - `src/gameplay/items.js` (reines JS: 8 Reaktorkerne, Pickups Medikits/Munition/Schild, Munitions-Dispenser mit Recharge, dynamische Drops, Ausgangsportal, Flucht-Countdown, Kompass-Ziel & Item-Tracker-Ping)
+  - `src/gameplay/botManager.js` (reines JS: Scout/Hunter/Elite, zerstörbare Bot-Zentralen mit aktivem & Gesamt-Limit, LOS mit Duck-Deckung hinter Halbwand, Erstkontakt-Verzögerung + Warn-Laser, Headshots `1,5×` & Knockback, gedrosseltes BFS, 1-Block-Springen, Anti-Stau-Rang-Vorfahrt & `0,8s`-Stuck-Timer, kein Horten, Bot-Projektile inkl. Time-Stop-Treffer, akustische Radar-Pings)
+  - `src/gameplay/weapons.js` (Treffererkennung gegen Bots & Bot-Zentralen für Nahkampf, Projektile inkl. Beton-Querschläger & Laser-Strahl, Ziel-Anzeige am Fadenkreuz)
+  - `src/audio/audio.js` (prozedurales Stereo-Web-Audio mit `StereoPannerNode`, `computeStereoParams()`, 4 Schritt-Profile, Waffen/Ricochet/Ziegel/Spawn/Pickup/Alarm/Herzschlag/Tod/Sieg, dynamische Synth-Musik, Item-Tracker-Ping)
+  - `src/world/worldRenderer.js` (ultra-gebatchte `InstancedMesh`-Pools mit nur `5` zusätzlichen Draw Calls für alle Bots, Waffen, Schild-Kuppeln, Warn-Laser, Spawner, 8 Kerne, Pickups, Dispenser & Ausgangsportal + vereintes Spieler-/Bot-Tracer-Batching)
+  - `src/ui/minimap.js` (Kern-Suchkreise/Diamanten, Ausgangs-Beacon mit Rand-Clamping, Spawner-Marker, akustische Bot-Pings im Nebel, Item-Blips im Tracker-Radius)
+  - `src/ui/ui.js`, `index.html`, `src/styles/main.css`, `src/main.js` (Top-Center-Mission-HUD mit 8-Segmente-SVG-Ring & Kompass, Flucht-Countdown-Banner, Schild-Balken, Tracker-LED, richtungsabhängige Treffer-Ränder, Herzschlag-Puls, Schwierigkeitsgrad, Mute `[N]`, 3 Level-Wiederholungen, Game-Over- & Victory-Modal)
+  - `tests/p1.test.mjs` (angepasst auf `20×20` bis `65×65` für `W01-L001..L020` inkl. 8 Kerne & Ausgang) & `tests/p3.test.mjs` (Tests für `getLevelSize`, Bot-LOS/Ducken, Aim-Delay, Headshots/Knockback, Spawner-Erschöpfung, Querschläger-Treffer auf Bots, 8-Kern-Loop/Sieg/Explosion/Dispenser & Stereo-Audio)
+- **Unit-Tests (`npm test`):** `19/19` bestanden (`7` P1 + `6` P2 + `6` P3).
+- **Build-Check (`npm run build`):** Erfolgreich ohne Fehler (`dist/` in ~3,1 s erstellt, 17 Module).
+- **Browser-Verifikation (`node scripts/start-dev.mjs --no-open --port 5173`, `1280×712`):**
+  - `0` Konsolenfehler, `0` JS-/Page-Runtime-Fehler.
+  - `W01-L001`: `20×20`, `4/4` Chunks, `21–22` Draw Calls, `Bots / Zentr.: 6 / 1`, 8-Segmente-Ring (`0/8`), Kompass (`KERN · 12 m`), Schild-Balken, Tracker-LED, Elite-Bot mit Schild-Kuppel & Laser-Kristall, Scout-Bot und Schall-Pings im FoW-Radar sichtbar.
+  - Kampf & Game-Over verifiziert: MG beschädigte `Panzer-Basalt` (`150 → 128 HP`), Bots trafen Spieler (`100 → 84 → 15 → 0 HP`), Game-Over-Modal (`MISSION GESCHEITERT`) erschien; `Level neu starten (3/3)` startete `W01-L001` mit `Versuche: 2/3` neu.
+  - Seed `W01-L002` über Menü geladen: `25×25`, `Bots / Zentr.: 6 / 1`, `Draw Calls: 26` (`4/4` Chunks); Gesamtkarte (`Tab`) zeigte erkundeten Bereich, 8 Kern-Suchkreise und Legende.
+  - *Hinweis:* `webview_browser` erlaubt kein `page.evaluate`/`window.*`, daher wurde der vollständige 8-Kern-Sieg-/Explosions-Loop über `tests/p3.test.mjs` verifiziert und die `25×25`-Stufe über das UI getestet.
+- **Offen:** Start von **Phase 4** (3D-Etagen `E1–E3`, Fallen, Magnete, Drohnen, Zeit-Items, Railgun, Schulter-Slots, XP & Skills) nach Freigabe.
+
 

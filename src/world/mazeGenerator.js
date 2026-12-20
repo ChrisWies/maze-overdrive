@@ -12,6 +12,7 @@ import {
   FLOOR_COLORS,
   UNBREAKABLE_HP_SENTINEL,
   getBalanceValue,
+  getLevelSize,
   getWallMaxHp,
   gridToWorldCenter,
   isFullWallTile,
@@ -45,6 +46,14 @@ export function formatCampaignSeed(worldId = 1, level = 1) {
   const w = String(Math.max(1, Math.min(10, Math.floor(worldId)))).padStart(2, '0');
   const l = String(Math.max(1, Math.min(100, Math.floor(level)))).padStart(3, '0');
   return `W${w}-L${l}`;
+}
+
+export function parseCampaignSeed(seedStr) {
+  const match = String(seedStr ?? '').trim().match(/^W(\d{1,2})-L(\d{1,3})$/i);
+  if (!match) return null;
+  const worldId = Math.max(1, Math.min(10, Number(match[1])));
+  const level = Math.max(1, Math.min(100, Number(match[2])));
+  return { worldId, level };
 }
 
 export function createRandomSeed() {
@@ -417,8 +426,9 @@ function decorateHalls(cells, w, h, halls, rng, protectedWallSet) {
   return placedProps;
 }
 
-function carveVaultAlcoves(cells, w, h, halls, rng, protectedWallSet) {
-  const vaultTarget = getBalanceValue('MAZE_GEN_CONFIG.vaultCount', MAZE_GEN_CONFIG.vaultCount);
+function carveVaultAlcoves(cells, w, h, halls, rng, protectedWallSet, vaultTargetOverride) {
+  const configured = getBalanceValue('MAZE_GEN_CONFIG.vaultCount', MAZE_GEN_CONFIG.vaultCount);
+  const vaultTarget = vaultTargetOverride !== undefined ? vaultTargetOverride : configured;
   const vaults = [];
   const shuffled = [...halls].sort((a, b) => (b.x1 - b.x0) * (b.z1 - b.z0) - (a.x1 - a.x0) * (a.z1 - a.z0));
 
@@ -426,7 +436,7 @@ function carveVaultAlcoves(cells, w, h, halls, rng, protectedWallSet) {
     if (vaults.length >= vaultTarget) break;
     const hw = hall.x1 - hall.x0 + 1;
     const hh = hall.z1 - hall.z0 + 1;
-    if (hw < 5 || hh < 5) continue;
+    if (hw < 4 || hh < 4) continue;
 
     // Pick a side outside the hall where a 3x3 interior alcove fits
     const candidates = [
@@ -484,9 +494,10 @@ function carveVaultAlcoves(cells, w, h, halls, rng, protectedWallSet) {
   return vaults;
 }
 
-function paintWallClusters(cells, w, h, rng, protectedWallSet) {
+function paintWallClusters(cells, w, h, rng, protectedWallSet, clusterScale = 1.0) {
   const range = getBalanceValue('MAZE_GEN_CONFIG.clusterCountRange', MAZE_GEN_CONFIG.clusterCountRange);
-  const count = randInt(rng, range[0], range[1]);
+  const rawCount = randInt(rng, range[0], range[1]);
+  const count = Math.max(8, Math.round(rawCount * clusterScale));
   const seeds = [];
   for (let i = 0; i < count; i++) {
     seeds.push({
@@ -706,13 +717,18 @@ function ensureFullConnectivity(cells, w, h, spawnGx, spawnGz) {
 }
 
 function selectCandidateCoreSpawns(cells, w, h, spawnGx, spawnGz, count) {
-  const open = [];
-  for (let gz = 2; gz < h - 2; gz++) {
-    for (let gx = 2; gx < w - 2; gx++) {
-      if (cells[idxOf(w, gx, gz)] !== TILE.EMPTY) continue;
-      if (distSq(gx, gz, spawnGx, spawnGz) < 36) continue;
-      open.push({ gx, gz });
+  const minDistSqThresholds = w <= 25 ? [16, 9, 1] : [36, 16, 4];
+  let open = [];
+  for (const minDistSq of minDistSqThresholds) {
+    open = [];
+    for (let gz = 2; gz < h - 2; gz++) {
+      for (let gx = 2; gx < w - 2; gx++) {
+        if (cells[idxOf(w, gx, gz)] !== TILE.EMPTY) continue;
+        if (distSq(gx, gz, spawnGx, spawnGz) < minDistSq) continue;
+        open.push({ gx, gz });
+      }
     }
+    if (open.length >= count) break;
   }
   if (open.length === 0) return [];
 
@@ -733,6 +749,7 @@ function selectCandidateCoreSpawns(cells, w, h, spawnGx, spawnGz, count) {
     let best = null;
     let bestMinDist = -1;
     for (const p of open) {
+      if (chosen.some((c) => c.gx === p.gx && c.gz === p.gz)) continue;
       let minD = distSq(p.gx, p.gz, spawnGx, spawnGz);
       for (const c of chosen) {
         const d = distSq(p.gx, p.gz, c.gx, c.gz);
@@ -749,6 +766,51 @@ function selectCandidateCoreSpawns(cells, w, h, spawnGx, spawnGz, count) {
   return chosen;
 }
 
+function selectExitSpawn(cells, w, h, spawnGx, spawnGz, coreSpawns = []) {
+  const occupied = new Set([idxOf(w, spawnGx, spawnGz)]);
+  for (const c of coreSpawns) {
+    occupied.add(idxOf(w, c.gx, c.gz));
+  }
+
+  let bestOpen = null;
+  let bestOpenScore = -1;
+  let bestFallback = null;
+  let bestFallbackScore = -1;
+
+  for (let gz = 1; gz < h - 1; gz++) {
+    for (let gx = 1; gx < w - 1; gx++) {
+      const i = idxOf(w, gx, gz);
+      if (cells[i] !== TILE.EMPTY || occupied.has(i)) continue;
+      const d = distSq(gx, gz, spawnGx, spawnGz);
+      let adjEmpty = 0;
+      if (gx > 0 && cells[i - 1] === TILE.EMPTY) adjEmpty++;
+      if (gx < w - 1 && cells[i + 1] === TILE.EMPTY) adjEmpty++;
+      if (gz > 0 && cells[i - w] === TILE.EMPTY) adjEmpty++;
+      if (gz < h - 1 && cells[i + w] === TILE.EMPTY) adjEmpty++;
+
+      if (adjEmpty >= 2 && d > bestOpenScore) {
+        bestOpenScore = d;
+        bestOpen = { gx, gz };
+      }
+      if (d > bestFallbackScore) {
+        bestFallbackScore = d;
+        bestFallback = { gx, gz };
+      }
+    }
+  }
+
+  const pick = bestOpen || bestFallback || { gx: spawnGx, gz: spawnGz };
+  const world = gridToWorldCenter(pick.gx, pick.gz, 0);
+  return {
+    gx: pick.gx,
+    gz: pick.gz,
+    floorIndex: 0,
+    x: world.x,
+    y: world.y,
+    z: world.z,
+  };
+}
+
 function populateHpArrays(cells) {
   const hp = new Uint16Array(cells.length);
   const maxHp = new Uint16Array(cells.length);
@@ -763,33 +825,33 @@ function populateHpArrays(cells) {
 
 /**
  * Generate a deterministic level dataset.
- * P1 always builds 1 floor (default 50x50 for World 1 Level 1).
+ * Starts at 20x20 for W01-L001 and grows in +5 steps per level up to each world's maxSize.
  */
 export function generateLevel({
-  worldId = 1,
-  level = 1,
+  worldId,
+  level,
   difficulty = 'medium',
   seed,
   customMap = null,
 } = {}) {
-  const worldPreset = WORLDS[worldId] || WORLDS[1];
-  const resolvedSeed = seed && String(seed).trim().length > 0
-    ? String(seed).trim()
-    : formatCampaignSeed(worldId, level);
-  const seedHash = hashSeed(resolvedSeed);
-  const rng = mulberry32(seedHash);
-
   if (customMap && Array.isArray(customMap.floors) && customMap.floors.length > 0) {
     currentLevel = importLevelData(customMap);
     return currentLevel;
   }
 
-  const size = Math.min(
-    getBalanceValue('MAZE_GEN_CONFIG.maxSize', MAZE_GEN_CONFIG.maxSize),
-    worldPreset.startSize || getBalanceValue('MAZE_GEN_CONFIG.defaultSize', MAZE_GEN_CONFIG.defaultSize),
-  );
+  const parsed = seed ? parseCampaignSeed(seed) : null;
+  const resolvedWorldId = worldId ?? parsed?.worldId ?? 1;
+  const resolvedLevel = level ?? parsed?.level ?? 1;
+  const resolvedSeed = seed && String(seed).trim().length > 0
+    ? String(seed).trim()
+    : formatCampaignSeed(resolvedWorldId, resolvedLevel);
+  const seedHash = hashSeed(resolvedSeed);
+  const rng = mulberry32(seedHash);
+
+  const size = getLevelSize(resolvedWorldId, resolvedLevel);
   const w = size;
   const h = size;
+  const linearScale = size / 50;
   const cells = new Uint8Array(w * h);
   cells.fill(TILE.BRICK);
 
@@ -803,20 +865,24 @@ export function generateLevel({
     cells[idxOf(w, w - 1, gz)] = TILE.CONCRETE;
   }
 
-  // Carve non-overlapping halls (4x4 to 10x10)
+  // Carve non-overlapping halls scaled cleanly to map size
   const hallRange = getBalanceValue('MAZE_GEN_CONFIG.hallCountRange', MAZE_GEN_CONFIG.hallCountRange);
-  const hallMin = getBalanceValue('MAZE_GEN_CONFIG.hallMinSize', MAZE_GEN_CONFIG.hallMinSize);
-  const hallMax = getBalanceValue('MAZE_GEN_CONFIG.hallMaxSize', MAZE_GEN_CONFIG.hallMaxSize);
-  const targetHalls = randInt(rng, hallRange[0], hallRange[1]);
+  const hallMin = Math.min(getBalanceValue('MAZE_GEN_CONFIG.hallMinSize', MAZE_GEN_CONFIG.hallMinSize), Math.max(4, Math.floor(size * 0.2)));
+  const rawHallMax = getBalanceValue('MAZE_GEN_CONFIG.hallMaxSize', MAZE_GEN_CONFIG.hallMaxSize);
+  const hallMax = Math.max(hallMin, Math.min(rawHallMax, Math.floor(size * 0.28)));
+  const minHalls = Math.max(3, Math.round(hallRange[0] * linearScale));
+  const maxHalls = Math.max(minHalls + 1, Math.round(hallRange[1] * linearScale));
+  const targetHalls = randInt(rng, minHalls, maxHalls);
   const halls = [];
   const wideSet = new Set();
   const narrowSet = new Set();
   const protectedWallSet = new Set();
 
-  const maxAttempts = targetHalls * 45;
+  const maxAttempts = targetHalls * 55;
   for (let attempt = 0; attempt < maxAttempts && halls.length < targetHalls; attempt++) {
     const hw = randInt(rng, hallMin, hallMax);
     const hh = randInt(rng, hallMin, hallMax);
+    if (w - hw - 3 < 2 || h - hh - 3 < 2) continue;
     const x0 = randInt(rng, 2, w - hw - 3);
     const z0 = randInt(rng, 2, h - hh - 3);
     const x1 = x0 + hw - 1;
@@ -865,13 +931,34 @@ export function generateLevel({
   carveNarrowMazes(cells, w, h, rng, narrowSet);
 
   // Carve vault alcoves with basalt/concrete frames and open entry
-  const vaultAlcoves = carveVaultAlcoves(cells, w, h, halls, rng, protectedWallSet);
+  const configuredVaults = getBalanceValue('MAZE_GEN_CONFIG.vaultCount', MAZE_GEN_CONFIG.vaultCount);
+  const vaultTarget = size < 25 ? 1 : configuredVaults;
+  const vaultAlcoves = carveVaultAlcoves(cells, w, h, halls, rng, protectedWallSet, vaultTarget);
 
   // Decorate halls with pillars, half-walls, and crates
   decorateHalls(cells, w, h, halls, rng, protectedWallSet);
 
+  // Guarantee at least 4 half-cover cells on compact 20x20 maps
+  let halfCount = 0;
+  for (let i = 0; i < cells.length; i++) {
+    if (cells[i] === TILE.HALF) halfCount++;
+  }
+  if (halfCount < 4) {
+    for (const hall of halls) {
+      for (let gz = hall.z0 + 1; gz <= hall.z1 - 1 && halfCount < 4; gz++) {
+        for (let gx = hall.x0 + 1; gx <= hall.x1 - 1 && halfCount < 4; gx++) {
+          const i = idxOf(w, gx, gz);
+          if (cells[i] !== TILE.EMPTY) continue;
+          if (gx === hall.cx && gz === hall.cz) continue;
+          cells[i] = TILE.HALF;
+          halfCount++;
+        }
+      }
+    }
+  }
+
   // Paint wall materials in coherent clusters & restore concrete perimeter/pillars
-  paintWallClusters(cells, w, h, rng, protectedWallSet);
+  paintWallClusters(cells, w, h, rng, protectedWallSet, linearScale);
 
   // Pick spawn and guarantee 100% connectivity for all EMPTY cells
   const spawnGrid = chooseSpawn(cells, w, h, halls);
@@ -910,12 +997,13 @@ export function generateLevel({
   const spawnWorld = gridToWorldCenter(spawnGrid.gx, spawnGrid.gz, 0);
   const coreCount = getBalanceValue('MAZE_GEN_CONFIG.candidateCoreCount', MAZE_GEN_CONFIG.candidateCoreCount);
   const candidateCoreSpawns = selectCandidateCoreSpawns(cells, w, h, spawnGrid.gx, spawnGrid.gz, coreCount);
+  const exit = selectExitSpawn(cells, w, h, spawnGrid.gx, spawnGrid.gz, candidateCoreSpawns);
 
   currentLevel = {
     seed: resolvedSeed,
     seedHash,
-    worldId,
-    level,
+    worldId: resolvedWorldId,
+    level: resolvedLevel,
     difficulty,
     floorCount: 1,
     floors: [floorObj],
@@ -928,6 +1016,7 @@ export function generateLevel({
       z: spawnWorld.z,
       yaw: spawnGrid.yaw,
     },
+    exit,
     rooms: halls,
     vaultAlcoves,
     wideCorridorCells,
@@ -1102,6 +1191,7 @@ function serializeLevel(levelData) {
     difficulty: levelData.difficulty,
     floorCount: levelData.floorCount,
     spawn: { ...levelData.spawn },
+    exit: levelData.exit ? { ...levelData.exit } : null,
     rooms: levelData.rooms.map((r) => ({ ...r })),
     vaultAlcoves: levelData.vaultAlcoves.map((v) => ({ ...v })),
     wideCorridorCells: [...levelData.wideCorridorCells],
@@ -1134,6 +1224,7 @@ function importLevelData(state) {
     difficulty: state.difficulty ?? 'medium',
     floorCount: state.floors.length,
     spawn: { ...state.spawn },
+    exit: state.exit ? { ...state.exit } : null,
     rooms: Array.isArray(state.rooms) ? state.rooms.map((r) => ({ ...r })) : [],
     vaultAlcoves: Array.isArray(state.vaultAlcoves) ? state.vaultAlcoves.map((v) => ({ ...v })) : [],
     wideCorridorCells: Array.isArray(state.wideCorridorCells) ? [...state.wideCorridorCells] : [],

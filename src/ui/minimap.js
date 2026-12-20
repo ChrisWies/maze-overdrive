@@ -126,7 +126,156 @@ function drawPlayerMarker(ctx, px, py, yaw, size, fovDeg, cellPx) {
   ctx.restore();
 }
 
-function renderCornerMinimap(playerState) {
+import {
+  AUDIO_CONFIG,
+  BOT_STATS,
+} from '../config/balanceConfig.js';
+
+function drawRadarEntities(ctx, toCanvas, clampRadius, centerPx, floor, floorIdx, playerState, botsState, itemsState, cellPx) {
+  const cs = WORLD_METRICS.cellSize;
+  const now = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
+  const isExploredCell = (gx, gz) =>
+    gx >= 0 && gz >= 0 && gx < floor.w && gz < floor.h && floor.explored[gz * floor.w + gx] === 1;
+
+  // 1. Nearby item blips (neutral pale dot within trackerRangeCells until explored)
+  const trackerRange = getBalanceValue('AUDIO_CONFIG.trackerRangeCells', AUDIO_CONFIG.trackerRangeCells) * cs;
+  for (const item of itemsState?.pickups || []) {
+    if (item.collected || item.floorIndex !== floorIdx) continue;
+    const dist = Math.hypot(item.x - playerState.x, item.z - playerState.z);
+    const explored = isExploredCell(item.gx, item.gz);
+    if (!explored && dist > trackerRange) continue;
+    const pt = toCanvas(item.x / cs, item.z / cs);
+    if (!pt) continue;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, Math.max(2, cellPx * 0.28), 0, Math.PI * 2);
+    if (!explored) {
+      ctx.fillStyle = 'rgba(220, 236, 255, 0.52)';
+    } else if (item.kind.startsWith('medkit_')) {
+      ctx.fillStyle = '#ff6b78';
+    } else if (item.kind === 'shield_weak') {
+      ctx.fillStyle = '#5bb5ff';
+    } else {
+      ctx.fillStyle = '#f2b84b';
+    }
+    ctx.fill();
+  }
+
+  // 2. Discovered Ammo Dispensers
+  for (const d of itemsState?.dispensers || []) {
+    if (d.floorIndex !== floorIdx || !isExploredCell(d.gx, d.gz)) continue;
+    const pt = toCanvas(d.x / cs, d.z / cs);
+    if (!pt) continue;
+    ctx.fillStyle = d.ready ? '#42d985' : '#64748b';
+    ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6);
+  }
+
+  // 3. Reactor Cores (faint search ring when unexplored on overview, crisp cyan diamond when explored)
+  for (const core of itemsState?.cores || []) {
+    if (core.collected || core.floorIndex !== floorIdx) continue;
+    const explored = isExploredCell(core.gx, core.gz);
+    const pt = toCanvas(core.x / cs, core.z / cs, true);
+    if (!pt) continue;
+    if (clampRadius > 0 && !explored) continue; // Only show search rings on full overview
+    if (!explored) {
+      ctx.strokeStyle = 'rgba(82, 229, 255, 0.28)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, Math.max(10, cellPx * 2.2), 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      const r = Math.max(3.5, cellPx * 0.52);
+      ctx.fillStyle = '#36f5ff';
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y - r);
+      ctx.lineTo(pt.x + r, pt.y);
+      ctx.lineTo(pt.x, pt.y + r);
+      ctx.lineTo(pt.x - r, pt.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // 4. Discovered Bot Spawner Terminals (violet factory diamond while alive)
+  for (const sp of botsState?.spawners || []) {
+    if (!sp.alive || sp.floorIndex !== floorIdx || !isExploredCell(sp.gx, sp.gz)) continue;
+    const pt = toCanvas(sp.x / cs, sp.z / cs);
+    if (!pt) continue;
+    const s = Math.max(4, cellPx * 0.65);
+    ctx.fillStyle = sp.exhausted ? '#64748b' : '#c05cff';
+    ctx.fillRect(pt.x - s * 0.5, pt.y - s * 0.5, s, s);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pt.x - s * 0.5, pt.y - s * 0.5, s, s);
+  }
+
+  // 5. Acoustic Bot Pings (visible even inside unexplored FoW without revealing walls!)
+  for (const ping of botsState?.pings || []) {
+    if (ping.floorIndex !== floorIdx) continue;
+    const pt = toCanvas(ping.x / cs, ping.z / cs);
+    if (!pt) continue;
+    const tNorm = Math.min(1, ping.age / Math.max(0.1, ping.duration || 0.9));
+    const r = Math.max(3, cellPx * (0.45 + tNorm * 1.45));
+    const alpha = (1 - tNorm) * (ping.kind === 'shot' ? 0.95 : 0.72);
+    ctx.strokeStyle = ping.kind === 'shot'
+      ? `rgba(255, 77, 90, ${alpha.toFixed(2)})`
+      : `rgba(255, 178, 56, ${alpha.toFixed(2)})`;
+    ctx.lineWidth = ping.kind === 'shot' ? 1.8 : 1.3;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // 6. Solid Bot dots when in explored area or line of sight
+  for (const bot of botsState?.bots || []) {
+    if (!bot.alive || bot.floorIndex !== floorIdx) continue;
+    const bgx = Math.floor(bot.x / cs);
+    const bgz = Math.floor(bot.z / cs);
+    if (!bot.hasLineOfSight && !isExploredCell(bgx, bgz)) continue;
+    const pt = toCanvas(bot.x / cs, bot.z / cs);
+    if (!pt) continue;
+    const r = Math.max(2.6, cellPx * (bot.type === 'elite' ? 0.5 : 0.36));
+    ctx.fillStyle = BOT_STATS[bot.type]?.color || '#ff4d5a';
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#090d14';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+  }
+
+  // 7. Exit Portal beacon (clamped to rim of corner minimap once active!)
+  const ex = itemsState?.exit;
+  if (ex && ex.floorIndex === floorIdx && (ex.active || isExploredCell(ex.gx, ex.gz))) {
+    const rawPt = toCanvas(ex.x / cs, ex.z / cs, true);
+    if (rawPt) {
+      let exX = rawPt.x;
+      let exY = rawPt.y;
+      if (clampRadius > 0 && ex.active) {
+        const dx = exX - centerPx;
+        const dy = exY - centerPx;
+        const d = Math.hypot(dx, dy);
+        if (d > clampRadius) {
+          exX = centerPx + (dx / d) * clampRadius;
+          exY = centerPx + (dy / d) * clampRadius;
+        }
+      }
+      const pulse = ex.active ? 1 + Math.sin(now * 7) * 0.25 : 1;
+      const r = Math.max(4, cellPx * 0.65) * pulse;
+      ctx.strokeStyle = ex.active ? '#4aff9d' : '#6ee7b7';
+      ctx.fillStyle = ex.active ? 'rgba(74, 255, 157, 0.38)' : 'rgba(110, 231, 183, 0.16)';
+      ctx.lineWidth = ex.active ? 2 : 1.2;
+      ctx.beginPath();
+      ctx.arc(exX, exY, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+}
+
+function renderCornerMinimap(playerState, botsState, itemsState) {
   if (!minimapCtx || !minimapCanvas || !levelRef) return;
   const floorIdx = playerState.floorIndex ?? 0;
   const floor = levelRef.floors[floorIdx];
@@ -182,6 +331,14 @@ function renderCornerMinimap(playerState) {
     }
   }
 
+  const toCorner = (gx, gz, allowOut = false) => {
+    const x = centerPx + (gx - pGridX) * cellPx;
+    const y = centerPx + (gz - pGridZ) * cellPx;
+    if (!allowOut && (x < -10 || y < -10 || x > size + 10 || y > size + 10)) return null;
+    return { x, y };
+  };
+  drawRadarEntities(minimapCtx, toCorner, size * 0.44, centerPx, floor, floorIdx, playerState, botsState, itemsState, cellPx);
+
   const fov = getBalanceValue('PLAYER_CONFIG.fov', PLAYER_CONFIG.fov);
   drawPlayerMarker(minimapCtx, centerPx, centerPx, playerState.yaw, Math.max(5.5, cellPx * 0.9), fov, cellPx);
 
@@ -192,7 +349,7 @@ function renderCornerMinimap(playerState) {
   minimapCtx.fillText('N', centerPx, 11);
 }
 
-function renderOverviewMap(playerState) {
+function renderOverviewMap(playerState, botsState, itemsState) {
   if (!overviewCtx || !overviewCanvas || !levelRef) return;
   const floorIdx = playerState.floorIndex ?? 0;
   const floor = levelRef.floors[floorIdx];
@@ -235,6 +392,9 @@ function renderOverviewMap(playerState) {
     overviewCtx.arc(sx, sy, Math.max(4, cellPx * 0.7), 0, Math.PI * 2);
     overviewCtx.stroke();
   }
+
+  const toOverview = (gx, gz) => ({ x: gx * cellPx, y: gz * cellPx });
+  drawRadarEntities(overviewCtx, toOverview, 0, 0, floor, floorIdx, playerState, botsState, itemsState, cellPx);
 
   const cs = WORLD_METRICS.cellSize;
   const px = (playerState.x / cs) * cellPx;
@@ -305,9 +465,9 @@ export function update(_dt, ctx = {}) {
   activeFloor = playerState.floorIndex ?? 0;
   syncFloorTab(activeFloor);
   revealFogOfWar(levelRef, playerState.x, playerState.z, activeFloor);
-  renderCornerMinimap(playerState);
+  renderCornerMinimap(playerState, ctx.botsState, ctx.itemsState);
   if (overviewOpen) {
-    renderOverviewMap(playerState);
+    renderOverviewMap(playerState, ctx.botsState, ctx.itemsState);
   }
 }
 

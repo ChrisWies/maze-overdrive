@@ -470,9 +470,74 @@ function createEmptyEvents() {
     concreteBounces: [],
     selfHits: [],
     crateBroken: [],
+    botHits: [],
+    spawnerHits: [],
+    shotsFired: [],
     notices: [],
     fired: false,
   };
+}
+
+function findClosestEntityHit(a, b, floorIndex, bots = [], spawners = []) {
+  let best = null;
+  let bestT = Infinity;
+
+  const checkList = (list, kind) => {
+    if (!Array.isArray(list)) return;
+    for (const ent of list) {
+      if (!ent || ent.alive === false) continue;
+      if ((ent.floorIndex ?? 0) !== floorIndex) continue;
+      const res = intersectSegmentCylinder(a, b, ent);
+      if (res && res.t < bestT) {
+        bestT = res.t;
+        best = { kind, id: ent.id, t: res.t, point: res.point, entity: ent };
+      }
+    }
+  };
+
+  checkList(bots, 'bot');
+  checkList(spawners, 'spawner');
+  return best;
+}
+
+function applyEntityHit(entHit, dmg, weaponDef, hitDir, ctx, events, isMelee = false) {
+  state.stats.hits += 1;
+  if (entHit.kind === 'bot') {
+    const knockbackForce = isMelee ? (getWeaponStat(weaponDef.id, 'knockback') ?? weaponDef.knockback ?? 9.0) : 1.4;
+    const result = typeof ctx.onBotHit === 'function'
+      ? ctx.onBotHit(entHit.id, dmg, {
+          hitY: entHit.point.y,
+          point: entHit.point,
+          weaponId: weaponDef.id,
+          knockbackDir: hitDir,
+          knockbackForce,
+        })
+      : { hit: true, killed: false, dmgApplied: dmg };
+    events.botHits.push({
+      id: entHit.id,
+      weaponId: weaponDef.id,
+      point: entHit.point,
+      color: weaponDef.tracerColor,
+      dmg: result?.dmgApplied ?? dmg,
+      killed: Boolean(result?.killed),
+      headshot: Boolean(result?.headshot),
+      botType: result?.botType || entHit.entity.botType,
+    });
+    return result;
+  }
+
+  const result = typeof ctx.onSpawnerHit === 'function'
+    ? ctx.onSpawnerHit(entHit.id, dmg, { point: entHit.point, weaponId: weaponDef.id })
+    : { hit: true, destroyed: false };
+  events.spawnerHits.push({
+    id: entHit.id,
+    weaponId: weaponDef.id,
+    point: entHit.point,
+    color: weaponDef.tracerColor,
+    dmg,
+    destroyed: Boolean(result?.destroyed),
+  });
+  return result;
 }
 
 function makePlayerCyl(playerState) {
@@ -555,9 +620,17 @@ function executeShot(weaponDef, ctx, events) {
     state.meleeAnim = 1.0;
     state.stats.shots += 1;
     events.fired = true;
+    events.shotsFired.push({ weaponId: weaponDef.id, point: aimRay.origin });
 
     const range = getWeaponStat(weaponDef.id, 'range') ?? WEAPONS_CONFIG.meleeRange;
     const hit = castVoxelRay(levelData, aimRay.origin, aimRay.dir, range, floorIndex);
+    const entHit = findClosestEntityHit(aimRay.origin, hit.point, floorIndex, ctx.bots, ctx.spawners);
+    if (entHit) {
+      const dmg = getWeaponStat(weaponDef.id, 'dmg') ?? weaponDef.dmg;
+      applyEntityHit(entHit, dmg, weaponDef, aimRay.dir, ctx, events, true);
+      return true;
+    }
+
     if (hit.hit && hit.kind === 'cell') {
       const dmg = hit.tileType === TILE.CRATE
         ? (getWeaponStat(weaponDef.id, 'crateDmg') ?? 30)
@@ -580,6 +653,7 @@ function executeShot(weaponDef, ctx, events) {
     state.muzzleFlash = getBalanceValue('WEAPONS_CONFIG.muzzleFlashDuration', WEAPONS_CONFIG.muzzleFlashDuration);
     state.stats.shots += 1;
     events.fired = true;
+    events.shotsFired.push({ weaponId: weaponDef.id, point: aimRay.origin });
 
     const maxProj = getBalanceValue('WEAPONS_CONFIG.maxActiveProjectiles', WEAPONS_CONFIG.maxActiveProjectiles);
     if (state.projectiles.length >= maxProj) {
@@ -617,7 +691,7 @@ function executeShot(weaponDef, ctx, events) {
   return false;
 }
 
-function updateTargetAndPreview(levelData, aimRay, playerState) {
+function updateTargetAndPreview(levelData, aimRay, playerState, bots = [], spawners = []) {
   const activeDef = getWeaponById(state.activeWeaponId);
   if (!levelData || !aimRay || !activeDef) {
     state.targetInfo = null;
@@ -627,10 +701,52 @@ function updateTargetAndPreview(levelData, aimRay, playerState) {
   const floorIndex = playerState?.floorIndex ?? 0;
   const maxDist = getBalanceValue('WEAPONS_CONFIG.previewMaxDist', WEAPONS_CONFIG.previewMaxDist);
   const hit = castVoxelRay(levelData, aimRay.origin, aimRay.dir, maxDist, floorIndex);
+  const entHit = findClosestEntityHit(aimRay.origin, hit.point, floorIndex, bots, spawners);
+
+  if (entHit) {
+    const dist = Math.hypot(
+      entHit.point.x - aimRay.origin.x,
+      entHit.point.y - aimRay.origin.y,
+      entHit.point.z - aimRay.origin.z,
+    );
+    if (entHit.kind === 'bot') {
+      const b = entHit.entity;
+      const typeName = b.botType === 'elite' ? 'ELITE' : b.botType === 'hunter' ? 'HUNTER' : 'SCOUT';
+      state.targetInfo = {
+        kind: 'bot',
+        id: b.id,
+        botType: b.botType,
+        weaponId: b.weaponId,
+        label: typeName,
+        hp: b.hp,
+        maxHp: b.maxHp,
+        shield: b.shield ?? 0,
+        dist,
+        isConcrete: false,
+        isCrate: false,
+      };
+    } else {
+      const s = entHit.entity;
+      state.targetInfo = {
+        kind: 'spawner',
+        id: s.id,
+        label: 'Bot-Zentrale',
+        hp: s.hp,
+        maxHp: s.maxHp,
+        shield: 0,
+        dist,
+        isConcrete: false,
+        isCrate: false,
+      };
+    }
+    state.ricochetPreview = null;
+    return;
+  }
 
   if (hit.hit && hit.kind === 'cell') {
     const info = getCellHp(floorIndex, hit.gx, hit.gz, levelData);
     state.targetInfo = {
+      kind: 'cell',
       gx: hit.gx,
       gz: hit.gz,
       tileType: info.tileType,
@@ -761,13 +877,15 @@ export function update(dt, ctx = {}) {
       const range = getWeaponStat(activeDef.id, 'range') ?? 48;
       const floorIndex = ctx.playerState?.floorIndex ?? 0;
       const hit = castVoxelRay(levelData, ctx.aimRay.origin, ctx.aimRay.dir, range, floorIndex);
+      const entHit = findClosestEntityHit(ctx.aimRay.origin, hit.point, floorIndex, ctx.bots, ctx.spawners);
+      const beamEnd = entHit ? entHit.point : hit.point;
 
       state.laserBeam = {
         start: { ...ctx.aimRay.origin },
-        end: { ...hit.point },
-        normal: hit.normal || null,
+        end: { ...beamEnd },
+        normal: entHit ? null : (hit.normal || null),
         color: activeDef.tracerColor,
-        hit: hit.hit,
+        hit: Boolean(entHit || hit.hit),
       };
       state.recoil = 0.25;
       events.fired = true;
@@ -777,7 +895,11 @@ export function update(dt, ctx = {}) {
       if (state.laserTickTimer >= tickInterval) {
         state.laserTickTimer -= tickInterval;
         state.stats.shots += 1;
-        if (hit.hit && hit.kind === 'cell') {
+        events.shotsFired.push({ weaponId: activeDef.id, point: ctx.aimRay.origin });
+        if (entHit) {
+          const tickEntDmg = (getWeaponStat(activeDef.id, 'dmg') ?? activeDef.dmg) * tickInterval;
+          applyEntityHit(entHit, tickEntDmg, activeDef, ctx.aimRay.dir, ctx, events, false);
+        } else if (hit.hit && hit.kind === 'cell') {
           const tickDmg = (getWeaponStat(activeDef.id, 'wallDmg') ?? activeDef.wallDmg) * tickInterval;
           const res = damageCell(floorIndex, hit.gx, hit.gz, tickDmg, { breaksCrates: false }, levelData);
           handleCellDamageResult(res, hit, activeDef, events);
@@ -802,7 +924,7 @@ export function update(dt, ctx = {}) {
     state.laserBeam = null;
   }
 
-  // Advance active projectiles with sub-step concrete ricochet + self-hit check
+  // Advance active projectiles with sub-step concrete ricochet + entity hit + self-hit check
   const eps = getBalanceValue('WEAPONS_CONFIG.ricochetEpsilon', WEAPONS_CONFIG.ricochetEpsilon);
   const playerCyl = makePlayerCyl(ctx.playerState);
   const surviving = [];
@@ -819,27 +941,36 @@ export function update(dt, ctx = {}) {
       const hit = castVoxelRay(levelData, proj.pos, proj.dir, remDist, proj.floorIndex);
       const segEnd = hit.point;
 
-      // Self-hit check on ricochet bounce #1+ (never on bounce 0)
-      if (proj.bounceCount >= 1 && playerCyl) {
-        const selfHit = intersectSegmentCylinder(proj.pos, segEnd, playerCyl);
-        if (selfHit) {
-          state.stats.selfHits += 1;
-          events.selfHits.push({
+      // Check closest hit against bots/spawners BEFORE wall end (works on bounce 0 AND ricochet bounces 1-3!)
+      const entHit = findClosestEntityHit(proj.pos, segEnd, proj.floorIndex, ctx.bots, ctx.spawners);
+      const selfHit = proj.bounceCount >= 1 && playerCyl
+        ? intersectSegmentCylinder(proj.pos, segEnd, playerCyl)
+        : null;
+
+      if (selfHit && (!entHit || selfHit.t <= entHit.t)) {
+        state.stats.selfHits += 1;
+        events.selfHits.push({
+          weaponId: proj.weaponId,
+          dmg: proj.dmg,
+          point: selfHit.point,
+          bounceCount: proj.bounceCount,
+        });
+        if (typeof ctx.onPlayerHit === 'function') {
+          ctx.onPlayerHit(proj.dmg, {
+            source: 'ricochet',
             weaponId: proj.weaponId,
-            dmg: proj.dmg,
             point: selfHit.point,
-            bounceCount: proj.bounceCount,
           });
-          if (typeof ctx.onPlayerHit === 'function') {
-            ctx.onPlayerHit(proj.dmg, {
-              source: 'ricochet',
-              weaponId: proj.weaponId,
-              point: selfHit.point,
-            });
-          }
-          alive = false;
-          break;
         }
+        alive = false;
+        break;
+      }
+
+      if (entHit) {
+        const wDef = getWeaponById(proj.weaponId) || { id: proj.weaponId, tracerColor: proj.color };
+        applyEntityHit(entHit, proj.dmg, wDef, proj.dir, ctx, events, false);
+        alive = false;
+        break;
       }
 
       if (!hit.hit) {
@@ -891,7 +1022,7 @@ export function update(dt, ctx = {}) {
   }
   state.projectiles = surviving;
 
-  updateTargetAndPreview(levelData, ctx.aimRay, ctx.playerState);
+  updateTargetAndPreview(levelData, ctx.aimRay, ctx.playerState, ctx.bots, ctx.spawners);
   return events;
 }
 

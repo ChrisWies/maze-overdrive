@@ -90,8 +90,8 @@ export const WORLDS = {
     id: 1,
     name: 'Trainings-Sektor',
     theme: 'steel',
-    startSize: 50,
-    maxSize: 64,
+    startSize: 20,
+    maxSize: 65,
     startFloors: 1,
     maxFloors: 3,
     fogColor: '#1a232e',
@@ -106,7 +106,7 @@ export const WORLDS = {
     id: 2,
     name: 'Industrie-Komplex Alpha',
     theme: 'industrial',
-    startSize: 52,
+    startSize: 25,
     maxSize: 70,
     startFloors: 1,
     maxFloors: 3,
@@ -122,8 +122,8 @@ export const WORLDS = {
     id: 3,
     name: 'Industrie-Komplex Beta',
     theme: 'industrial',
-    startSize: 54,
-    maxSize: 72,
+    startSize: 25,
+    maxSize: 75,
     startFloors: 2,
     maxFloors: 3,
     fogColor: '#261f18',
@@ -138,8 +138,8 @@ export const WORLDS = {
     id: 4,
     name: 'Tiefbunker Nord',
     theme: 'bunker',
-    startSize: 56,
-    maxSize: 76,
+    startSize: 30,
+    maxSize: 75,
     startFloors: 2,
     maxFloors: 3,
     fogColor: '#17211d',
@@ -154,8 +154,8 @@ export const WORLDS = {
     id: 5,
     name: 'Tiefbunker Kern',
     theme: 'bunker',
-    startSize: 58,
-    maxSize: 78,
+    startSize: 30,
+    maxSize: 80,
     startFloors: 2,
     maxFloors: 3,
     fogColor: '#16201e',
@@ -170,7 +170,7 @@ export const WORLDS = {
     id: 6,
     name: 'Tiefbunker Sektor 6',
     theme: 'bunker',
-    startSize: 60,
+    startSize: 35,
     maxSize: 80,
     startFloors: 3,
     maxFloors: 3,
@@ -186,8 +186,8 @@ export const WORLDS = {
     id: 7,
     name: 'Overdrive-Zitadelle I',
     theme: 'citadel',
-    startSize: 60,
-    maxSize: 84,
+    startSize: 35,
+    maxSize: 85,
     startFloors: 3,
     maxFloors: 3,
     fogColor: '#211824',
@@ -202,8 +202,8 @@ export const WORLDS = {
     id: 8,
     name: 'Overdrive-Zitadelle II',
     theme: 'citadel',
-    startSize: 64,
-    maxSize: 86,
+    startSize: 40,
+    maxSize: 85,
     startFloors: 3,
     maxFloors: 3,
     fogColor: '#241620',
@@ -218,8 +218,8 @@ export const WORLDS = {
     id: 9,
     name: 'Overdrive-Zitadelle III',
     theme: 'citadel',
-    startSize: 68,
-    maxSize: 88,
+    startSize: 40,
+    maxSize: 90,
     startFloors: 3,
     maxFloors: 3,
     fogColor: '#26141a',
@@ -234,7 +234,7 @@ export const WORLDS = {
     id: 10,
     name: 'Overdrive-Zitadelle Omega',
     theme: 'citadel',
-    startSize: 70,
+    startSize: 45,
     maxSize: 90,
     startFloors: 3,
     maxFloors: 3,
@@ -332,7 +332,9 @@ export const PLAYER_CONFIG = {
 };
 
 export const MAZE_GEN_CONFIG = {
-  defaultSize: 50,
+  defaultSize: 20,
+  sizeStep: 5,
+  levelsPerSizeStep: 1,
   maxSize: 90,
   hallCountRange: [10, 15],
   hallMinSize: 4,
@@ -411,6 +413,17 @@ export const BOT_STATS = {
     spread: 0.16,
     xp: 25,
     color: '#6ec94b',
+    weaponId: 'pistol',
+    fireRate: 1.2,
+    dmg: 7,
+    projectileSpeed: 38,
+    sightRange: 22,
+    jumpForce: 6.5,
+    ammoStart: 30,
+    ammoMax: 40,
+    shield: 0,
+    hasWarnLaser: false,
+    stepInterval: 0.34,
   },
   hunter: {
     hp: 85,
@@ -423,6 +436,18 @@ export const BOT_STATS = {
     spread: 0.09,
     xp: 55,
     color: '#e88b35',
+    weaponId: 'mg',
+    fireRate: 3.4,
+    dmg: 8,
+    projectileSpeed: 46,
+    sightRange: 28,
+    jumpForce: 6.8,
+    ammoStart: 60,
+    ammoMax: 90,
+    shield: 0,
+    hasWarnLaser: true,
+    warnLaserTime: 0.35,
+    stepInterval: 0.42,
   },
   elite: {
     hp: 160,
@@ -435,7 +460,110 @@ export const BOT_STATS = {
     spread: 0.05,
     xp: 120,
     color: '#c94366',
+    weaponId: 'laser',
+    fireRate: 1.4,
+    dmg: 16,
+    projectileSpeed: 56,
+    sightRange: 34,
+    jumpForce: 6.2,
+    ammoStart: 80,
+    ammoMax: 120,
+    shield: 50,
+    hasWarnLaser: true,
+    warnLaserTime: 0.65,
+    stepInterval: 0.54,
   },
+};
+
+export const BOT_AI_CONFIG = {
+  stuckThresholdTime: 0.8,
+  stuckMinMoveDist: 0.22,
+  separationRadius: 1.55,
+  separationStrength: 3.2,
+  repathInterval: 0.35,
+  lowHpSparkRatio: 0.3,
+  headshotMultiplier: 1.5,
+  headshotHeightRatio: 0.72,
+  soundPingRadiusCells: 6,
+  soundPingDuration: 0.9,
+  maxHeldItems: 1,
+  ammoPickupThreshold: 0.3,
+  countdownSpeedBoost: 1.22,
+  dropAmmoChance: 0.85,
+  dropMedkitChance: 0.25,
+  levelScaling: {
+    hpPerLevel: 0.12,
+    hpCap: 2.5,
+    speedPerLevel: 0.05,
+    speedCap: 1.35,
+    reactionDecayPerLevel: 0.10,
+    reactionMin: 0.25,
+    spreadDecayPerLevel: 0.08,
+    spreadMinFactor: 0.35,
+    xpPerLevel: 0.10,
+  },
+};
+
+export const SPAWNER_CONFIG = {
+  hp: 120,
+  radius: 0.72,
+  height: 2.1,
+  spawnInterval: 18.0,
+  activeCapByDifficulty: {
+    easy: 2,
+    medium: 3,
+    hard: 4,
+  },
+  totalCapByDifficulty: {
+    easy: 4,
+    medium: 6,
+    hard: 9,
+  },
+  xpReward: 100,
+  ammoDrop: {
+    pistol: 12,
+    mg: 28,
+    laser: 20,
+  },
+  humRange: 18,
+};
+
+export const CORE_LOOP_CONFIG = {
+  coreCount: 8,
+  corePickupRadius: 1.35,
+  pickupRadius: 1.25,
+  exitRadius: 1.65,
+  countdownBaseSeconds: 28,
+  countdownSecPerCell: 1.15,
+  countdownMinSeconds: 25,
+  countdownMaxSeconds: 120,
+  coreXpReward: 40,
+  escapeBonusPerSec: 15,
+  medkitHeal: {
+    small: 20,
+    medium: 45,
+    large: 80,
+  },
+  ammoPickup: {
+    pistol: 14,
+    mg: 32,
+    laser: 22,
+  },
+  shieldPickup: {
+    weak: 35,
+    maxShield: 50,
+  },
+  dispenserInterval: 70,
+  maxLevelRetries: 3,
+};
+
+export const AUDIO_CONFIG = {
+  masterVolume: 0.55,
+  sfxVolume: 0.8,
+  musicVolume: 0.26,
+  maxHearingDist: 30,
+  heartbeatHpRatio: 0.25,
+  trackerRangeCells: 6,
 };
 
 export const TIME_ITEMS = {
@@ -476,6 +604,10 @@ const CONFIG_ROOT = {
   RENDER_CONFIG,
   MINIMAP_CONFIG,
   BOT_STATS,
+  BOT_AI_CONFIG,
+  SPAWNER_CONFIG,
+  CORE_LOOP_CONFIG,
+  AUDIO_CONFIG,
   TIME_ITEMS,
   WEAPONS_CONFIG,
 };
@@ -497,6 +629,17 @@ export function getBalanceValue(path, fallback) {
     cur = cur[part];
   }
   return cur;
+}
+
+export function getLevelSize(worldId = 1, level = 1) {
+  const worldPreset = WORLDS[worldId] || WORLDS[1];
+  const base = worldPreset?.startSize ?? getBalanceValue('MAZE_GEN_CONFIG.defaultSize', MAZE_GEN_CONFIG.defaultSize);
+  const step = getBalanceValue('MAZE_GEN_CONFIG.sizeStep', MAZE_GEN_CONFIG.sizeStep);
+  const perStep = Math.max(1, getBalanceValue('MAZE_GEN_CONFIG.levelsPerSizeStep', MAZE_GEN_CONFIG.levelsPerSizeStep));
+  const globalMax = getBalanceValue('MAZE_GEN_CONFIG.maxSize', MAZE_GEN_CONFIG.maxSize);
+  const cap = Math.min(globalMax, worldPreset?.maxSize ?? globalMax);
+  const lv = Math.max(1, Math.floor(Number(level) || 1));
+  return Math.min(cap, base + Math.floor((lv - 1) / perStep) * step);
 }
 
 export function getWallMaxHp(tileType) {

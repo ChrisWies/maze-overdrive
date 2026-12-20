@@ -56,8 +56,17 @@ function createDefaultState() {
     hp: maxHp,
     maxHp,
     shield: 0,
+    maxShield: 50,
+    xp: 0,
+    score: 0,
+    dead: false,
+    deathTilt: 0,
+    screenShake: 0,
     lastHitTimer: 0,
     lastHitSource: null,
+    lastHitAngle: null,
+    stepDistAcc: 0,
+    pendingStep: null,
     globalSpeedScale: getGlobalSpeedScale(),
   };
 }
@@ -512,49 +521,89 @@ export function update(dt, ctx = {}) {
     state.grounded = false;
   }
 
-  // Head bob applies purely to camera rendering offset (never physics y)
+  // Head bob & footstep trigger
   const horizSpeed = Math.hypot(state.vx, state.vz);
   if (state.grounded && horizSpeed > 0.2) {
     state.bobPhase += headBobFreq * (horizSpeed / walkSpeed) * effectiveDt;
     const amp = state.crouched ? headBobAmp * 0.55 : headBobAmp;
     state.bobOffset = Math.sin(state.bobPhase) * amp;
+    state.stepDistAcc += horizSpeed * effectiveDt;
+    const stepStride = state.crouched ? 1.55 : 2.15;
+    if (state.stepDistAcc >= stepStride) {
+      state.stepDistAcc -= stepStride;
+      state.pendingStep = { crouched: state.crouched, x: state.x, y: state.y, z: state.z };
+    }
   } else {
     state.bobOffset *= Math.max(0, 1 - 12 * clampedDt);
   }
 
-  // Decay hit vignette timer
+  // Decay hit vignette & screen shake timers
   if (state.lastHitTimer > 0) {
     state.lastHitTimer = Math.max(0, state.lastHitTimer - clampedDt);
-    if (state.lastHitTimer === 0) state.lastHitSource = null;
+    if (state.lastHitTimer === 0) {
+      state.lastHitSource = null;
+      state.lastHitAngle = null;
+    }
+  }
+  if (state.screenShake > 0) {
+    state.screenShake = Math.max(0, state.screenShake - clampedDt * 2.2);
+  }
+  if (state.dead) {
+    state.deathTilt += (0.52 - state.deathTilt) * Math.min(1, clampedDt * 6.0);
+    state.eyeHeight += (0.45 - state.eyeHeight) * Math.min(1, clampedDt * 6.0);
+  } else if (state.deathTilt !== 0) {
+    state.deathTilt = 0;
   }
 
   return state;
 }
 
-/** Cylinder separation hook prepared for P3 bot collisions */
+/** Cylinder separation for bots & static spawner terminals, re-clamping player to walls */
 export function resolveEntityCollisions(entities = []) {
+  if (!levelRef) return;
   const playerRadius = getBalanceValue('PLAYER_CONFIG.radius', PLAYER_CONFIG.radius);
+  const stepUpTolerance = getBalanceValue('PLAYER_CONFIG.stepUpTolerance', PLAYER_CONFIG.stepUpTolerance);
+  let moved = false;
+
   for (const ent of entities) {
-    if (!ent || ent.floorIndex !== state.floorIndex) continue;
+    if (!ent || ent.alive === false || ent.floorIndex !== state.floorIndex) continue;
     const minDist = playerRadius + (ent.radius ?? 0.4);
     const dx = state.x - ent.x;
     const dz = state.z - ent.z;
     const distSq = dx * dx + dz * dz;
-    if (distSq >= minDist * minDist || distSq < 1e-8) continue;
-    const dist = Math.sqrt(distSq);
-    const push = (minDist - dist) * 0.5;
-    const nx = dx / dist;
-    const nz = dz / dist;
-    state.x += nx * push;
-    state.z += nz * push;
-    ent.x -= nx * push;
-    ent.z -= nz * push;
+    if (distSq >= minDist * minDist) continue;
+
+    let nx = 1;
+    let nz = 0;
+    let dist = 0;
+    if (distSq > 1e-8) {
+      dist = Math.sqrt(distSq);
+      nx = dx / dist;
+      nz = dz / dist;
+    }
+    const overlap = minDist - dist;
+    if (ent.static) {
+      state.x += nx * overlap;
+      state.z += nz * overlap;
+    } else {
+      state.x += nx * overlap * 0.55;
+      state.z += nz * overlap * 0.55;
+      ent.x -= nx * overlap * 0.45;
+      ent.z -= nz * overlap * 0.45;
+    }
+    moved = true;
+  }
+
+  if (moved) {
+    const floor = getFloor(state.floorIndex);
+    const floorY = state.floorIndex * WORLD_METRICS.floorHeight;
+    resolveHorizontalCollisions(floor, floorY, playerRadius, stepUpTolerance);
   }
 }
 
 export function applyDamage(amount, meta = {}) {
   const dmg = Math.max(0, Number(amount) || 0);
-  if (dmg <= 0) return { applied: 0, hp: state.hp, shield: state.shield };
+  if (dmg <= 0) return { applied: 0, hp: state.hp, shield: state.shield, zeroHp: state.hp <= 0 };
 
   let rem = dmg;
   if (state.shield > 0) {
@@ -565,13 +614,79 @@ export function applyDamage(amount, meta = {}) {
   state.hp = Math.max(0, state.hp - rem);
   state.lastHitTimer = getBalanceValue('WEAPONS_CONFIG.hitFlashDuration', 0.35);
   state.lastHitSource = meta.source || 'damage';
+
+  if (meta.origin && Number.isFinite(meta.origin.x) && Number.isFinite(meta.origin.z)) {
+    const tx = meta.origin.x - state.x;
+    const tz = meta.origin.z - state.z;
+    const fwdX = -Math.sin(state.yaw);
+    const fwdZ = -Math.cos(state.yaw);
+    const rightX = Math.cos(state.yaw);
+    const rightZ = -Math.sin(state.yaw);
+    const fDot = tx * fwdX + tz * fwdZ;
+    const rDot = tx * rightX + tz * rightZ;
+    state.lastHitAngle = Math.atan2(rDot, fDot);
+  } else {
+    state.lastHitAngle = null;
+  }
+
+  state.screenShake = Math.min(0.45, Math.max(state.screenShake, dmg * 0.015));
+  if (state.hp <= 0) {
+    state.dead = true;
+  }
   return { applied: dmg, hp: state.hp, shield: state.shield, zeroHp: state.hp <= 0 };
+}
+
+export function heal(amount) {
+  const a = Math.max(0, Number(amount) || 0);
+  if (a <= 0 || state.hp >= state.maxHp) return 0;
+  const before = state.hp;
+  state.hp = Math.min(state.maxHp, state.hp + a);
+  return state.hp - before;
+}
+
+export function addShield(amount, cap = 50) {
+  const a = Math.max(0, Number(amount) || 0);
+  const maxS = Math.max(state.maxShield || 50, cap || 50);
+  state.maxShield = maxS;
+  if (a <= 0 || state.shield >= maxS) return 0;
+  const before = state.shield;
+  state.shield = Math.min(maxS, state.shield + a);
+  return state.shield - before;
+}
+
+export function addXp(amount, scoreBonus = null) {
+  const base = Math.max(0, Number(amount) || 0);
+  const scaled = Math.round(base * getGlobalSpeedScale());
+  state.xp += scaled;
+  state.score += scoreBonus !== null ? Math.round(scoreBonus * getGlobalSpeedScale()) : scaled;
+  return scaled;
+}
+
+export function triggerScreenShake(intensity = 0.25) {
+  state.screenShake = Math.min(0.6, Math.max(state.screenShake, Number(intensity) || 0));
+}
+
+export function setDead(isDead) {
+  state.dead = Boolean(isDead);
+  if (!state.dead) {
+    state.deathTilt = 0;
+  }
+}
+
+export function consumeStepEvent() {
+  const ev = state.pendingStep;
+  state.pendingStep = null;
+  return ev;
 }
 
 export function resetHp() {
   state.hp = state.maxHp;
+  state.dead = false;
+  state.deathTilt = 0;
   state.lastHitTimer = 0;
   state.lastHitSource = null;
+  state.lastHitAngle = null;
+  state.screenShake = 0;
   return state.hp;
 }
 
@@ -594,9 +709,11 @@ export function getAimRay() {
 
 export function syncCamera(camera) {
   if (!camera) return;
-  camera.position.set(state.x, state.y + state.eyeHeight + state.bobOffset, state.z);
+  const sx = state.screenShake > 0 ? (Math.random() - 0.5) * state.screenShake * 0.28 : 0;
+  const sy = state.screenShake > 0 ? (Math.random() - 0.5) * state.screenShake * 0.22 : 0;
+  camera.position.set(state.x + sx, state.y + state.eyeHeight + state.bobOffset + sy, state.z);
   camera.rotation.order = 'YXZ';
-  camera.rotation.set(state.pitch, state.yaw, 0);
+  camera.rotation.set(state.pitch, state.yaw, state.deathTilt || 0);
 }
 
 export function getState() {
@@ -604,6 +721,7 @@ export function getState() {
 }
 
 export function getStanceLabel() {
+  if (state.dead) return 'TOT';
   if (!state.grounded) return 'SPRUNG';
   if (state.crouched) return 'GEDUCKT';
   return 'STEHEND';

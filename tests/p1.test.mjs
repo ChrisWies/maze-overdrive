@@ -83,15 +83,16 @@ test('mazeGenerator is deterministic for identical seeds and distinct across see
   assert.notDeepEqual(a.floors[0].cells, d.floors[0].cells);
 });
 
-test('mazeGenerator builds valid 50x50 layout with perimeter, materials, halls, and 100% BFS reachability (W01-L001..L020)', () => {
+test('mazeGenerator builds valid 20x20 (+5/level) layout with perimeter, materials, halls, 8 cores, exit, and 100% BFS reachability (W01-L001..L020)', () => {
   const { TILE } = balanceConfig;
   for (let lv = 1; lv <= 20; lv++) {
     const seed = mazeGenerator.formatCampaignSeed(1, lv);
     const data = mazeGenerator.generateLevel({ worldId: 1, level: lv, seed });
     const floor = data.floors[0];
+    const expectedSize = Math.min(65, 20 + (lv - 1) * 5);
 
-    assert.equal(floor.w, 50, `${seed}: width should be 50`);
-    assert.equal(floor.h, 50, `${seed}: height should be 50`);
+    assert.equal(floor.w, expectedSize, `${seed}: width should be ${expectedSize}`);
+    assert.equal(floor.h, expectedSize, `${seed}: height should be ${expectedSize}`);
 
     // 100% CONCRETE perimeter
     for (let x = 0; x < floor.w; x++) {
@@ -103,19 +104,23 @@ test('mazeGenerator builds valid 50x50 layout with perimeter, materials, halls, 
       assert.equal(floor.cells[z * floor.w + (floor.w - 1)], TILE.CONCRETE, `${seed}: right border`);
     }
 
-    // Required room count and material presence
-    assert.ok(data.rooms.length >= 4, `${seed}: expected multiple halls, got ${data.rooms.length}`);
+    // Required room count and material presence (scaled proportionally for 20x20+)
+    assert.ok(data.rooms.length >= 2, `${seed}: expected multiple halls, got ${data.rooms.length}`);
     const counts = new Map();
     for (let i = 0; i < floor.cells.length; i++) {
       const t = floor.cells[i];
       counts.set(t, (counts.get(t) || 0) + 1);
     }
-    assert.ok((counts.get(TILE.EMPTY) || 0) > 600, `${seed}: enough walkable area`);
-    assert.ok((counts.get(TILE.CONCRETE) || 0) > 200, `${seed}: concrete present`);
-    assert.ok((counts.get(TILE.BRICK) || 0) > 20, `${seed}: brick present`);
-    assert.ok((counts.get(TILE.SOFT) || 0) > 20, `${seed}: soft present`);
-    assert.ok((counts.get(TILE.BASALT) || 0) > 10, `${seed}: basalt present`);
+    assert.ok((counts.get(TILE.EMPTY) || 0) >= 80, `${seed}: enough walkable area`);
+    assert.ok((counts.get(TILE.CONCRETE) || 0) >= 70, `${seed}: concrete present`);
+    assert.ok((counts.get(TILE.BRICK) || 0) >= 1, `${seed}: brick present`);
+    assert.ok((counts.get(TILE.SOFT) || 0) >= 1, `${seed}: soft present`);
+    assert.ok((counts.get(TILE.BASALT) || 0) >= 1, `${seed}: basalt present`);
     assert.ok((counts.get(TILE.HALF) || 0) >= 4, `${seed}: half-cover present`);
+
+    // 8 distinct core candidates + exit portal
+    assert.equal(data.candidateCoreSpawns.length, 8, `${seed}: must provide 8 core spawns`);
+    assert.ok(data.exit && floor.cells[data.exit.gz * floor.w + data.exit.gx] === TILE.EMPTY, `${seed}: exit must be on EMPTY tile`);
 
     // 100% BFS reachability from spawn
     const bfs = countReachableEmpty(floor, data.spawn.gx, data.spawn.gz);

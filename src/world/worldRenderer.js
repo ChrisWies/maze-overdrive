@@ -55,6 +55,19 @@ let viewmodelGroups = {};
 let muzzleFlashMesh = null;
 let fxTime = 0;
 
+// P3 ultra-batched entity pools (5 draw calls total for ALL bots, spawners, cores, pickups, exit & warn lasers)
+let entitySolidPool = null;
+let entityGlowPool = null;
+let entityShieldPool = null;
+let entityGemPool = null;
+let entityRingPool = null;
+let solidCursor = 0;
+let glowCursor = 0;
+let shieldCursor = 0;
+let gemCursor = 0;
+let ringCursor = 0;
+let botSparkTimer = 0;
+
 const renderStats = {
   drawCalls: 0,
   triangles: 0,
@@ -830,6 +843,290 @@ function initFxSystems() {
   scene.add(ricochetMarkers);
 
   initViewmodel();
+  initEntityPools();
+}
+
+function makePoolMesh(geom, mat, maxCount) {
+  const mesh = new THREE.InstancedMesh(geom, mat, maxCount);
+  mesh.frustumCulled = false;
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  tempMatrix.makeScale(0, 0, 0);
+  tempColor.setRGB(1, 1, 1);
+  for (let i = 0; i < maxCount; i++) {
+    mesh.setMatrixAt(i, tempMatrix);
+    mesh.setColorAt(i, tempColor);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.count = 0;
+  scene.add(mesh);
+  return mesh;
+}
+
+function initEntityPools() {
+  entitySolidPool = makePoolMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    260,
+  );
+  entityGlowPool = makePoolMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    180,
+  );
+  entityShieldPool = makePoolMesh(
+    new THREE.SphereGeometry(1, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0x36f5ff, transparent: true, opacity: 0.24, wireframe: true }),
+    24,
+  );
+  entityGemPool = makePoolMesh(
+    new THREE.OctahedronGeometry(0.42, 0),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    40,
+  );
+  entityRingPool = makePoolMesh(
+    new THREE.TorusGeometry(0.68, 0.055, 6, 16),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    32,
+  );
+}
+
+const tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const entityPos = new THREE.Vector3();
+const entityScale = new THREE.Vector3();
+const entityQuat = new THREE.Quaternion();
+
+function pushSolidBox(x, y, z, sx, sy, sz, yaw, colorHex) {
+  if (!entitySolidPool || solidCursor >= 260) return;
+  entityPos.set(x, y, z);
+  entityScale.set(sx, sy, sz);
+  tempEuler.set(0, yaw, 0);
+  entityQuat.setFromEuler(tempEuler);
+  tempMatrix.compose(entityPos, entityQuat, entityScale);
+  entitySolidPool.setMatrixAt(solidCursor, tempMatrix);
+  tempColor.set(colorHex);
+  entitySolidPool.setColorAt(solidCursor, tempColor);
+  solidCursor++;
+}
+
+function pushGlowBox(x, y, z, sx, sy, sz, yaw, colorHex) {
+  if (!entityGlowPool || glowCursor >= 180) return;
+  entityPos.set(x, y, z);
+  entityScale.set(sx, sy, sz);
+  tempEuler.set(0, yaw, 0);
+  entityQuat.setFromEuler(tempEuler);
+  tempMatrix.compose(entityPos, entityQuat, entityScale);
+  entityGlowPool.setMatrixAt(glowCursor, tempMatrix);
+  tempColor.set(colorHex);
+  entityGlowPool.setColorAt(glowCursor, tempColor);
+  glowCursor++;
+}
+
+function pushGlowBeam(start, end, thickness, colorHex) {
+  if (!entityGlowPool || glowCursor >= 180) return;
+  tempVecA.set(start.x, start.y, start.z);
+  tempVecB.set(end.x, end.y, end.z);
+  tempVecC.subVectors(tempVecB, tempVecA);
+  const len = tempVecC.length();
+  if (len < 0.05) return;
+  entityPos.copy(tempVecA).addScaledVector(tempVecC, 0.5);
+  entityScale.set(thickness, thickness, len);
+  entityQuat.setFromUnitVectors(zAxis, tempVecC.normalize());
+  tempMatrix.compose(entityPos, entityQuat, entityScale);
+  entityGlowPool.setMatrixAt(glowCursor, tempMatrix);
+  tempColor.set(colorHex);
+  entityGlowPool.setColorAt(glowCursor, tempColor);
+  glowCursor++;
+}
+
+function pushShieldSphere(x, y, z, rx, ry, rz, colorHex = '#36f5ff') {
+  if (!entityShieldPool || shieldCursor >= 24) return;
+  entityPos.set(x, y, z);
+  entityScale.set(rx, ry, rz);
+  entityQuat.identity();
+  tempMatrix.compose(entityPos, entityQuat, entityScale);
+  entityShieldPool.setMatrixAt(shieldCursor, tempMatrix);
+  tempColor.set(colorHex);
+  entityShieldPool.setColorAt(shieldCursor, tempColor);
+  shieldCursor++;
+}
+
+function pushGem(x, y, z, s, rotY, colorHex) {
+  if (!entityGemPool || gemCursor >= 40) return;
+  entityPos.set(x, y, z);
+  entityScale.set(s, s, s);
+  tempEuler.set(0.25, rotY, 0.1);
+  entityQuat.setFromEuler(tempEuler);
+  tempMatrix.compose(entityPos, entityQuat, entityScale);
+  entityGemPool.setMatrixAt(gemCursor, tempMatrix);
+  tempColor.set(colorHex);
+  entityGemPool.setColorAt(gemCursor, tempColor);
+  gemCursor++;
+}
+
+function pushRing(x, y, z, s, rotX, rotY, colorHex) {
+  if (!entityRingPool || ringCursor >= 32) return;
+  entityPos.set(x, y, z);
+  entityScale.set(s, s, s);
+  tempEuler.set(rotX, rotY, 0);
+  entityQuat.setFromEuler(tempEuler);
+  tempMatrix.compose(entityPos, entityQuat, entityScale);
+  entityRingPool.setMatrixAt(ringCursor, tempMatrix);
+  tempColor.set(colorHex);
+  entityRingPool.setColorAt(ringCursor, tempColor);
+  ringCursor++;
+}
+
+function commitPool(mesh, count) {
+  if (!mesh) return;
+  mesh.count = count;
+  if (count > 0) {
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+function updateEntities(dt, playerState, botsState, itemsState) {
+  if (!entitySolidPool) return;
+  const activeFloor = playerState?.floorIndex ?? 0;
+  const t = performance.now() * 0.001;
+  solidCursor = 0;
+  glowCursor = 0;
+  shieldCursor = 0;
+  gemCursor = 0;
+  ringCursor = 0;
+  botSparkTimer += dt;
+  const emitLowHpSparks = botSparkTimer >= 0.14;
+  if (emitLowHpSparks) botSparkTimer = 0;
+
+  // 1. Bots (3-5 distinct blocks + weapon barrel + eye/visor + elite core/shield + warn laser)
+  for (const bot of botsState?.bots || []) {
+    if (!bot.alive || bot.floorIndex !== activeFloor) continue;
+    const yaw = bot.yaw ?? 0;
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const bob = Math.sin(bot.walkPhase || 0) * 0.06;
+    const flash = bot.hitFlash > 0;
+
+    if (bot.type === 'scout') {
+      const bodyCol = flash ? '#ffffff' : '#6ec94b';
+      const darkCol = flash ? '#ffffff' : '#2d4b22';
+      pushSolidBox(bot.x + rightX * 0.12, bot.y + 0.25 + bob, bot.z + rightZ * 0.12, 0.16, 0.5, 0.18, yaw, darkCol);
+      pushSolidBox(bot.x - rightX * 0.12, bot.y + 0.25 - bob, bot.z - rightZ * 0.12, 0.16, 0.5, 0.18, yaw, darkCol);
+      pushSolidBox(bot.x, bot.y + 0.78, bot.z, 0.48, 0.56, 0.34, yaw, bodyCol);
+      pushSolidBox(bot.x, bot.y + 1.28, bot.z, 0.34, 0.34, 0.32, yaw, flash ? '#ffffff' : '#a8e858');
+      pushGlowBox(bot.x + fwdX * 0.18, bot.y + 1.28, bot.z + fwdZ * 0.18, 0.12, 0.1, 0.06, yaw, '#ff5959');
+      // Short pistol arm
+      pushSolidBox(bot.x + rightX * 0.31 + fwdX * 0.22, bot.y + 0.85, bot.z + rightZ * 0.31 + fwdZ * 0.22, 0.1, 0.1, 0.36, yaw, '#778899');
+    } else if (bot.type === 'hunter') {
+      const bodyCol = flash ? '#ffffff' : '#e88b35';
+      const darkCol = flash ? '#ffffff' : '#573618';
+      pushSolidBox(bot.x + rightX * 0.16, bot.y + 0.32 + bob, bot.z + rightZ * 0.16, 0.2, 0.64, 0.22, yaw, darkCol);
+      pushSolidBox(bot.x - rightX * 0.16, bot.y + 0.32 - bob, bot.z - rightZ * 0.16, 0.2, 0.64, 0.22, yaw, darkCol);
+      pushSolidBox(bot.x, bot.y + 0.98, bot.z, 0.66, 0.68, 0.44, yaw, bodyCol);
+      pushSolidBox(bot.x, bot.y + 1.56, bot.z, 0.46, 0.36, 0.4, yaw, darkCol);
+      // 2 Visor eyes
+      pushGlowBox(bot.x + fwdX * 0.21 + rightX * 0.11, bot.y + 1.58, bot.z + fwdZ * 0.21 + rightZ * 0.11, 0.1, 0.08, 0.06, yaw, '#ffcf33');
+      pushGlowBox(bot.x + fwdX * 0.21 - rightX * 0.11, bot.y + 1.58, bot.z + fwdZ * 0.21 - rightZ * 0.11, 0.1, 0.08, 0.06, yaw, '#ffcf33');
+      // Long MG barrel + muzzle ring
+      pushSolidBox(bot.x + rightX * 0.42 + fwdX * 0.32, bot.y + 1.0, bot.z + rightZ * 0.42 + fwdZ * 0.32, 0.14, 0.16, 0.72, yaw, '#3e4652');
+      pushGlowBox(bot.x + rightX * 0.42 + fwdX * 0.68, bot.y + 1.0, bot.z + rightZ * 0.42 + fwdZ * 0.68, 0.16, 0.16, 0.08, yaw, '#ff9933');
+    } else {
+      const bodyCol = flash ? '#ffffff' : '#c94366';
+      const darkCol = flash ? '#ffffff' : '#3d1930';
+      pushSolidBox(bot.x + rightX * 0.22, bot.y + 0.38 + bob, bot.z + rightZ * 0.22, 0.26, 0.76, 0.28, yaw, darkCol);
+      pushSolidBox(bot.x - rightX * 0.22, bot.y + 0.38 - bob, bot.z - rightZ * 0.22, 0.26, 0.76, 0.28, yaw, darkCol);
+      pushSolidBox(bot.x, bot.y + 1.18, bot.z, 0.88, 0.86, 0.56, yaw, bodyCol);
+      // Heavy shoulder plates
+      pushSolidBox(bot.x + rightX * 0.56, bot.y + 1.5, bot.z + rightZ * 0.56, 0.28, 0.38, 0.52, yaw, darkCol);
+      pushSolidBox(bot.x - rightX * 0.56, bot.y + 1.5, bot.z - rightZ * 0.56, 0.28, 0.38, 0.52, yaw, darkCol);
+      pushSolidBox(bot.x, bot.y + 1.88, bot.z, 0.54, 0.42, 0.44, yaw, darkCol);
+      // Glowing chest core + visor + cyan laser crystal
+      pushGlowBox(bot.x + fwdX * 0.3, bot.y + 1.24, bot.z + fwdZ * 0.3, 0.24, 0.24, 0.08, yaw, '#ff3366');
+      pushGlowBox(bot.x + fwdX * 0.24, bot.y + 1.9, bot.z + fwdZ * 0.24, 0.32, 0.09, 0.06, yaw, '#ff5983');
+      pushSolidBox(bot.x + rightX * 0.56 + fwdX * 0.38, bot.y + 1.18, bot.z + rightZ * 0.56 + fwdZ * 0.38, 0.18, 0.2, 0.78, yaw, '#2f3a4a');
+      pushGlowBox(bot.x + rightX * 0.56 + fwdX * 0.78, bot.y + 1.18, bot.z + rightZ * 0.56 + fwdZ * 0.78, 0.18, 0.18, 0.2, yaw, '#36f5ff');
+    }
+
+    if (bot.shield > 0) {
+      pushShieldSphere(bot.x, bot.y + bot.height * 0.5, bot.z, bot.radius * 1.38, bot.height * 0.58, bot.radius * 1.38, '#36f5ff');
+    }
+    if (bot.warnLaser) {
+      pushGlowBeam(bot.warnLaser.start, bot.warnLaser.end, 0.025, '#ff263d');
+    }
+    if (bot.sparking && emitLowHpSparks) {
+      spawnSparks({ x: bot.x, y: bot.y + bot.height * 0.65, z: bot.z }, { x: 0, y: 1, z: 0 }, '#ffaa33', 2);
+    }
+  }
+
+  // 2. Bot Spawner Terminals
+  for (const sp of botsState?.spawners || []) {
+    if (!sp.alive || sp.floorIndex !== activeFloor) continue;
+    const flash = sp.hitFlash > 0;
+    const lightHex = sp.exhausted ? '#5b6472' : (Math.sin(t * 5) > 0 ? '#c05cff' : '#8038cc');
+    pushSolidBox(sp.x, sp.y + 0.3, sp.z, 1.32, 0.6, 1.32, 0, flash ? '#ffffff' : '#323846');
+    pushSolidBox(sp.x, sp.y + 1.25, sp.z, 0.84, 1.3, 0.84, 0, flash ? '#ffffff' : '#242936');
+    pushGlowBox(sp.x, sp.y + 2.02, sp.z, 0.52, 0.24, 0.52, t, lightHex);
+    pushRing(sp.x, sp.y + 1.35 + Math.sin(t * 3) * 0.08, sp.z, 1.05, Math.PI * 0.5, t * 1.2, lightHex);
+  }
+
+  // 3. 8 Reactor Cores
+  for (const core of itemsState?.cores || []) {
+    if (core.collected || core.floorIndex !== activeFloor) continue;
+    const cy = core.y + 1.05 + Math.sin(t * 3.0 + core.id) * 0.16;
+    pushGem(core.x, cy, core.z, 0.92, t * 1.8 + core.id, '#36f5ff');
+    pushRing(core.x, cy, core.z, 0.82, Math.PI * 0.38, t * 2.2 + core.id, '#ffe066');
+  }
+
+  // 4. Pickups (Medkits, Ammo Packs, Weak Shield)
+  for (const item of itemsState?.pickups || []) {
+    if (item.collected || item.floorIndex !== activeFloor) continue;
+    const bob = Math.sin(t * 2.8 + item.id) * 0.08;
+    const py = item.y + 0.55 + bob;
+    if (item.kind.startsWith('medkit_')) {
+      const s = item.kind === 'medkit_large' ? 0.62 : item.kind === 'medkit_medium' ? 0.5 : 0.4;
+      pushSolidBox(item.x, py, item.z, s * 1.1, s * 0.72, s * 0.95, t * 0.7, '#eef3f8');
+      pushGlowBox(item.x, py + s * 0.37, item.z, s * 0.6, 0.04, s * 0.18, t * 0.7, '#e62e3d');
+      pushGlowBox(item.x, py + s * 0.37, item.z, s * 0.18, 0.04, s * 0.6, t * 0.7, '#e62e3d');
+    } else if (item.kind.startsWith('ammo_')) {
+      const col = item.kind === 'ammo_laser' ? '#36f5ff' : item.kind === 'ammo_pistol' ? '#ffe047' : '#ff9436';
+      pushSolidBox(item.x, py - 0.05, item.z, 0.58, 0.36, 0.44, t * 0.5, '#3b4a3d');
+      pushGlowBox(item.x, py + 0.14, item.z, 0.44, 0.08, 0.14, t * 0.5, col);
+    } else if (item.kind === 'shield_weak') {
+      pushGem(item.x, py + 0.15, item.z, 0.7, t * 2.0, '#4da6ff');
+    }
+  }
+
+  // 5. Ammo Dispensers
+  for (const d of itemsState?.dispensers || []) {
+    if (d.floorIndex !== activeFloor) continue;
+    pushSolidBox(d.x, d.y + 0.85, d.z, 0.9, 1.7, 0.52, 0, '#2c3d4f');
+    pushGlowBox(d.x, d.y + 1.25, d.z, 0.55, 0.48, 0.58, 0, d.ready ? '#42d985' : '#4a5568');
+  }
+
+  // 6. Exit Portal
+  const ex = itemsState?.exit;
+  if (ex && ex.floorIndex === activeFloor) {
+    const active = Boolean(ex.active);
+    const frameCol = active ? '#2ea86f' : '#3a4654';
+    const glowCol = active ? '#4aff9d' : '#516173';
+    pushSolidBox(ex.x - 0.82, ex.y + 1.35, ex.z, 0.28, 2.7, 0.28, 0, frameCol);
+    pushSolidBox(ex.x + 0.82, ex.y + 1.35, ex.z, 0.28, 2.7, 0.28, 0, frameCol);
+    pushSolidBox(ex.x, ex.y + 2.65, ex.z, 1.92, 0.3, 0.34, 0, frameCol);
+    pushRing(ex.x, ex.y + 1.35, ex.z, active ? 1.15 : 0.9, 0, t * (active ? 2.4 : 0.35), glowCol);
+    if (active) {
+      pushRing(ex.x, ex.y + 1.35, ex.z, 0.82, t * 2.0, t * 1.3, '#c4ffe0');
+      pushGlowBox(ex.x, ex.y + 1.35, ex.z, 1.25, 2.2, 0.08, 0, '#30e888');
+    }
+  }
+
+  commitPool(entitySolidPool, solidCursor);
+  commitPool(entityGlowPool, glowCursor);
+  commitPool(entityShieldPool, shieldCursor);
+  commitPool(entityGemPool, gemCursor);
+  commitPool(entityRingPool, ringCursor);
 }
 
 export function spawnDebris(point, tileType, count = 8, explode = false) {
@@ -908,6 +1205,18 @@ export function applyWeaponEvents(events) {
       spawnSparks(h.point, h.normal, h.color || '#ffe047', 4);
     }
   }
+  for (const bh of events.botHits || []) {
+    spawnSparks(bh.point, { x: 0, y: 1, z: 0 }, bh.headshot ? '#ffeb3b' : (bh.color || '#ff6644'), bh.killed ? 14 : 6);
+    if (bh.killed) {
+      spawnDebris(bh.point, TILE.BASALT, 14, true);
+    }
+  }
+  for (const sh of events.spawnerHits || []) {
+    spawnSparks(sh.point, { x: 0, y: 1, z: 0 }, '#c05cff', sh.destroyed ? 18 : 6);
+    if (sh.destroyed) {
+      spawnDebris(sh.point, TILE.CONCRETE, 18, true);
+    }
+  }
   for (const b of events.concreteBounces || []) {
     spawnSparks(b.point, b.normal, b.color || '#ffe047', 7);
   }
@@ -960,14 +1269,16 @@ function updateParticles(dt) {
   }
 }
 
-function updateTracers(weaponsState) {
+function updateTracers(weaponsState, botsState) {
   if (!tracerMesh) return;
-  const list = weaponsState?.projectiles || [];
+  const playerList = weaponsState?.projectiles || [];
+  const botList = botsState?.projectiles || [];
+  const combined = playerList.length + botList.length > 0 ? [...playerList, ...botList] : [];
   const cap = tracerMesh.count;
 
   for (let i = 0; i < cap; i++) {
-    if (i < list.length) {
-      const p = list[i];
+    if (i < combined.length) {
+      const p = combined[i];
       tempVecA.set(p.prevPos.x, p.prevPos.y, p.prevPos.z);
       tempVecB.set(p.pos.x, p.pos.y, p.pos.z);
       const len = Math.max(0.55, Math.min(2.2, tempVecA.distanceTo(tempVecB) * 1.4));
@@ -1304,8 +1615,9 @@ export function update(dt, ctx = {}) {
   if (ctx.weaponEvents) {
     applyWeaponEvents(ctx.weaponEvents);
   }
+  updateEntities(clampedDt, playerState, ctx.botsState, ctx.itemsState);
   updateParticles(clampedDt);
-  updateTracers(ctx.weaponsState);
+  updateTracers(ctx.weaponsState, ctx.botsState);
   updateLaserAndPreview(ctx.weaponsState);
   updateViewmodel(clampedDt, playerState, ctx.weaponsState);
 
@@ -1348,6 +1660,18 @@ export function dispose() {
   window.removeEventListener('resize', handleResize);
   clearCracks();
   clearAllChunks();
+  for (const pool of [entitySolidPool, entityGlowPool, entityShieldPool, entityGemPool, entityRingPool]) {
+    if (pool) {
+      pool.geometry.dispose();
+      pool.material.dispose();
+      pool.dispose();
+    }
+  }
+  entitySolidPool = null;
+  entityGlowPool = null;
+  entityShieldPool = null;
+  entityGemPool = null;
+  entityRingPool = null;
   if (particleMesh) {
     particleMesh.geometry.dispose();
     particleMesh.material.dispose();

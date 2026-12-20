@@ -29,10 +29,10 @@ Der Spieler startet in einem prozedural erzeugten (oder selbst gebauten) 3D-Voxe
 
 ### 2.2 Die 10 Kampagnen-Welten
 Jede Welt besitzt eine eigene Grund-Komplexität und ein eigenes Licht-/Farbthema:
-- **Welt 1 (Trainings-Sektor):** Start `50×50`, 1 Etage, einfache Gänge & Hallen, Scouts & wenige Hunter, kaum Fallen.
-- **Welt 2–3 (Industrie-Komplex):** Start mit Timing-Lasern, Fallgittern, ersten Magnet-Steinen; früher 2 Etagen.
-- **Welt 4–6 (Tiefbunker):** Startet mit 2–3 Etagen, Bot-Zentralen, Säure-Gittern, Minen und vielen Hunter/Elite-Bots.
-- **Welt 7–10 (Overdrive-Zitadelle):** Startet groß (`60×60`+ auf 3 stark verknüpften Etagen), dichte Magnet-Cluster, viele Elite-Bots, knappes Munitions-Budget, hohe XP.
+- **Welt 1 (Trainings-Sektor):** Start `20×20` (+5 je Level bis `65×65`), 1 Etage, einfache Gänge & Hallen, Scouts & wenige Hunter, kaum Fallen.
+- **Welt 2–3 (Industrie-Komplex):** Start `25×25` (+5 je Level) mit Timing-Lasern, Fallgittern, ersten Magnet-Steinen; früher 2 Etagen.
+- **Welt 4–6 (Tiefbunker):** Start `30–35` (+5 je Level) mit 2–3 Etagen, Bot-Zentralen, Säure-Gittern, Minen und vielen Hunter/Elite-Bots.
+- **Welt 7–10 (Overdrive-Zitadelle):** Start `35–45` (+5 je Level bis `90×90`) auf 3 stark verknüpften Etagen, dichte Magnet-Cluster, viele Elite-Bots, knappes Munitions-Budget, hohe XP.
 
 ### 2.3 Schwierigkeit, Profi-Tempo & Versuche
 - **Schwierigkeitsgrade:** `Leicht`, `Mittel`, `Schwer` (steuert Bot-Werte, Fallen-Dichte, Spawner-Limits, Munitions-Puffer).
@@ -46,7 +46,7 @@ Jede Welt besitzt eine eigene Grund-Komplexität und ein eigenes Licht-/Farbthem
 ## 3. Weltaufbau, 3D-Etagen & Farborientierung
 
 ### 3.1 Architektur & Größen
-- **Startgröße:** `50 × 50` Blöcke (2.500 Felder/Etage), steigend bis `80×80`–`90×90` in späten Leveln.
+- **Startgröße:** `20 × 20` Blöcke (400 Felder/Etage), steigend in **`+5`-Schritten je Level** (`20 → 25 → 30 → ...`) bis max. `90×90` in späten Welten/Leveln.
 - **Raum-Mix:** Enge Schleichgänge (1 Block), breite Hauptkorridore (2–3 Blöcke zum Ausweichen/Strafen) und offene Hallen (4×4 bis 10×10) mit Säulen, halbhohen Deckungen und Tresor-Kammern.
 - **Unterschiedliche Etagengrößen:** Jede Etage kann eine eigene aktive Fläche haben (z. B. E1 klein → E2 riesig → E3 mittel), sodass verwinkelte 3D-Schleifen entstehen.
 - **Etagen-Progression:** Frühe Level 1 Etage (2D) → mittlere Level 2 Etagen seriell → späte Level 2–3 stark verknüpfte Etagen.
@@ -211,7 +211,7 @@ Fortschritt und Modul-Abnahmen werden laufend in `BUILD_STATUS.md` protokolliert
 Jede Stufe wird einzeln gebaut, mit `npm run build` geprüft, im Browser getestet und in `BUILD_STATUS.md` abgehakt, bevor die nächste Stufe beginnt.
 
 ### Stufe 1 — Laufen, Ducken & Erste Karte (Der Grundstein)
-- **Umfang:** Vite-Projektsetup, `balanceConfig.js`, prozeduraler Labyrinth-Generator (1 Etage, 50×50-Standardgröße, breite/enge Gänge, Hallen mit Säulen & halbhohen Deckungen), Chunked-Renderer (`16×16` `InstancedMesh`, prozedurale Texturen), Spieler-Steuerung (`WASD`, Maus, Springen, Ducken) und erste Fog-of-War-Minimap.
+- **Umfang:** Vite-Projektsetup, `balanceConfig.js`, prozeduraler Labyrinth-Generator (1 Etage, Start `20×20` mit `+5`/Level — ab P3 angepasst von ursprünglich `50×50`, breite/enge Gänge, Hallen mit Säulen & halbhohen Deckungen), Chunked-Renderer (`16×16` `InstancedMesh`, prozedurale Texturen), Spieler-Steuerung (`WASD`, Maus, Springen, Ducken) und erste Fog-of-War-Minimap.
 - **Test-Ziel:** Flüssiges Laufen/Ducken in 3D mit stabilen 60 FPS auf dem i7-Notebook.
 
 ### Stufe 2 — Waffen, Wandzerstörung & Querschläger

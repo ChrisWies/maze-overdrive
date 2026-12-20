@@ -11,7 +11,7 @@ Each module exposes `init()`, `update(dt, ctx)`, `exportState()`, `importState(s
    - Built-ins: `club` (Laserkeule: melee, knockback, breaks crates), `pistol` (wallDmg:0, bounces:3), `mg` (auto, wallDmg:med, bounces:3), `laser` (beam, wallDmg:high, bounces:0), `railgun` (pierce:4, breaks soft walls, unlockLv:8).
 3. `src/world/mazeGenerator.js`: `generateLevel({worldId, level, difficulty, customMap?})`.
    - Deterministic `mulberry32(seed)` (`W{world}-L{level}`).
-   - Size: starts `50x50` -> `90x90`; per-floor active bounds `{w,h,ox,oy}`.
+   - Size: starts `20x20` (+5/level) -> `90x90`; per-floor active bounds `{w,h,ox,oy}`.
    - Mix: `1`-wide corridors, `2-3`-wide main lanes, `4x4..10x10` halls w/ pillars & half-walls (`h=1.2`).
    - Vertical links: `ladder` (safe), `hole` (fall dmg), `switch+stairs` (static 1-3 block steps on `E`/shot), `keyDoor`, `teleporter` (pair id+color, `floors>=3`).
    - Zones: `mud` (0.5x), `arrow` (`dir`, +1.8x/-0.6x), `flickerFog`, `ice`, `acid`, `alarm` (silent when crouched), `chargePad`.
@@ -47,7 +47,7 @@ Each module exposes `init()`, `update(dt, ctx)`, `exportState()`, `importState(s
 
 ## 2. Incremental Build Phases (Compile & Verify Per Phase)
 **New-Chat Protocol:** Always read `BUILD_STATUS.md` first to see which phase (`P1..P5`) is next, implement only that phase's modules, run `npm run build`, update `BUILD_STATUS.md`, and push.
-- **P1:** Vite scaffold + `balanceConfig` + `mazeGenerator` (2D, 50x50, halls/half-walls) + `worldRenderer` (16x16 chunks/InstancedMesh) + `playerController` (move/crouch/jump) + basic FoW minimap.
+- **P1:** Vite scaffold + `balanceConfig` + `mazeGenerator` (2D, `20x20` start `+5`/level, halls/half-walls) + `worldRenderer` (16x16 chunks/InstancedMesh) + `playerController` (move/crouch/jump) + basic FoW minimap.
 - **P2:** `weaponsRegistry` + `weapons` (club/pistol/mg/laser, wall HP/destruction, tracers, 3x ricochet + preview).
 - **P3:** `botManager` (3 types, anti-stuck, spawners) + `audio` (stereo steps, weapons, music, death) + `ui` (HUD, 8-core loop, compass, countdown).
 - **P4:** Multi-floor (`E1-E3` colors, ladders, holes, switch-stairs, doors, teleporters), zones/hazards/magnets, all gadgets/drones/time-items/mines/shoulders/railgun/XP+skills.
