@@ -162,6 +162,36 @@ function handleSpawnerHit(spawnerId, dmg) {
   return res;
 }
 
+function handleInteractSwitch() {
+  if (!levelData || paused || devMode.isOpen() || minimap.isOverviewOpen() || items.getState().phase !== 'playing') {
+    return false;
+  }
+  const ps = playerController.getState();
+  const radius = balanceConfig.getBalanceValue(
+    'VERTICAL_CONFIG.switchInteractRadius',
+    balanceConfig.VERTICAL_CONFIG.switchInteractRadius,
+  );
+  const near = mazeGenerator.findNearbySwitchStair(ps.x, ps.z, ps.floorIndex, radius, levelData);
+  if (!near || near.stair.active) return false;
+  const res = mazeGenerator.activateSwitchStair(near.stair.id, levelData);
+  if (res.activated) {
+    audio.playSwitchActivate();
+    items.invalidateCompassCache();
+    ui.showToast('Schalter-Podest aktiviert! Treppe eingerastet', false, 2.2);
+    return true;
+  }
+  return false;
+}
+
+function handleSwitchActivateByShot(switchId) {
+  const res = mazeGenerator.activateSwitchStair(switchId, levelData);
+  if (res.activated) {
+    audio.playSwitchActivate();
+    items.invalidateCompassCache();
+  }
+  return res;
+}
+
 function loadLevel(seedStr, opts = {}) {
   const cleaned = (seedStr || '').trim() || mazeGenerator.formatCampaignSeed(activeWorldId, activeLevelNum);
   const parsed = mazeGenerator.parseCampaignSeed(cleaned);
@@ -215,14 +245,16 @@ function loadLevel(seedStr, opts = {}) {
   const ws = weapons.getState();
   const bs = botManager.getState();
   const is = items.getState();
+  const compassTarget = items.getCompassTarget(ps, levelData);
   playerController.syncCamera(worldRenderer.getCamera());
-  minimap.update(0, { playerState: ps, botsState: bs, itemsState: is });
+  minimap.update(0, { playerState: ps, botsState: bs, itemsState: is, compassTarget });
   worldRenderer.update(0.016, { playerState: ps, weaponsState: ws, botsState: bs, itemsState: is });
   ui.update(0, {
     playerState: ps,
     weaponsState: ws,
     itemsState: is,
-    compassTarget: items.getCompassTarget(ps),
+    compassTarget,
+    nearbySwitch: null,
     paused,
     overviewOpen: minimap.isOverviewOpen(),
   });
@@ -323,11 +355,17 @@ function bindEvents() {
     onToggleOverview: () => {
       if (devMode.isOpen() || items.getState().phase !== 'playing') return;
       weapons.setFiring(false);
-      minimap.toggleOverview();
+      const isOpen = minimap.toggleOverview();
+      if (isOpen) {
+        playerController.clearInputs();
+        playerController.exitLock();
+      }
+      const ps = playerController.getState();
       minimap.update(0, {
-        playerState: playerController.getState(),
+        playerState: ps,
         botsState: botManager.getState(),
         itemsState: items.getState(),
+        compassTarget: items.getCompassTarget(ps, levelData),
       });
     },
     onFireStart: () => {
@@ -347,6 +385,7 @@ function bindEvents() {
       if (devMode.isOpen()) return;
       weapons.cycleWeapon(delta);
     },
+    onInteract: handleInteractSwitch,
   });
 
   const btnDevMenu = document.getElementById('btn-devmode-menu');
@@ -397,18 +436,29 @@ function frame(now) {
   const isStatePlaying = items.getState().phase === 'playing';
   const activeInputAllowed = !paused && !devMode.isOpen() && !minimap.isOverviewOpen() && isStatePlaying;
 
-  // 1. Player update + footstep sound
+  if (activeInputAllowed) {
+    mazeGenerator.update(dt);
+  }
+
+  // 1. Player update + footstep/ladder sound + fall-hole landing damage
   const playerState = playerController.update(dt, { paused: !activeInputAllowed && !playerController.getState().dead });
   if (activeInputAllowed) {
     playerController.resolveEntityCollisions(botManager.getCollidableEntities());
   }
   const stepEv = playerController.consumeStepEvent();
   if (stepEv && activeInputAllowed) {
-    audio.playPlayerStep(stepEv.crouched);
+    if (stepEv.ladder) audio.playLadderStep();
+    else audio.playPlayerStep(stepEv.crouched);
+  }
+  const fallEv = playerController.consumeFallEvent();
+  if (fallEv && activeInputAllowed) {
+    audio.playFallLand(true);
+    handlePlayerHit(fallEv.damage, { source: 'fall' });
+    ui.showToast(`Fallloch! -${Math.round(fallEv.damage)} HP`, true, 1.8);
   }
   playerController.syncCamera(worldRenderer.getCamera());
 
-  // 2. Weapons update (now checks bots & spawner hit cylinders!)
+  // 2. Weapons update (checks bots, spawner hit cylinders & switch pedestals!)
   const aimRay = playerController.getAimRay();
   const weaponEvents = weapons.update(dt, {
     levelData,
@@ -420,6 +470,7 @@ function frame(now) {
     onBotHit: handleBotHit,
     onSpawnerHit: handleSpawnerHit,
     onPlayerHit: handlePlayerHit,
+    onSwitchActivate: handleSwitchActivateByShot,
   });
 
   // Weapon audio triggers
@@ -431,6 +482,7 @@ function frame(now) {
   }
   if (weaponEvents.wallDestroyed?.length > 0) {
     audio.playWallHit(true, weaponEvents.wallDestroyed[0].point, playerState);
+    items.invalidateCompassCache();
   } else if (weaponEvents.wallHits?.length > 0) {
     audio.playWallHit(false, weaponEvents.wallHits[0].point, playerState);
   }
@@ -505,14 +557,14 @@ function frame(now) {
     });
   }
 
-  // 4. Bot Manager AI + Spawners + Projectiles
+  // 4. Bot Manager AI + Spawners + Projectiles (pass pickups across all floors)
   const freshItemsState = items.getState();
   const botEvents = botManager.update(dt, {
     levelData,
     playerState: playerController.getState(),
     paused: !activeInputAllowed,
     countdownActive: freshItemsState.countdownActive,
-    pickups: items.getAvailablePickups(playerState.floorIndex),
+    pickups: items.getAvailablePickups(null),
     onBotConsumePickup: (id) => items.consumePickupByBot(id),
     onPlayerHit: handlePlayerHit,
   });
@@ -537,6 +589,18 @@ function frame(now) {
   const freshWeapons = weapons.getState();
   const freshBots = botManager.getState();
   const finalItems = items.getState();
+  const compassTarget = items.getCompassTarget(freshPlayer, levelData);
+  const swRadius = balanceConfig.getBalanceValue(
+    'VERTICAL_CONFIG.switchInteractRadius',
+    balanceConfig.VERTICAL_CONFIG.switchInteractRadius,
+  );
+  const nearbySwitch = mazeGenerator.findNearbySwitchStair(
+    freshPlayer.x,
+    freshPlayer.z,
+    freshPlayer.floorIndex,
+    swRadius,
+    levelData,
+  );
 
   audio.update(dt, {
     paused: !activeInputAllowed,
@@ -549,6 +613,7 @@ function frame(now) {
     playerState: freshPlayer,
     botsState: freshBots,
     itemsState: finalItems,
+    compassTarget,
   });
 
   worldRenderer.update(dt, {
@@ -563,7 +628,8 @@ function frame(now) {
     playerState: freshPlayer,
     weaponsState: freshWeapons,
     itemsState: finalItems,
-    compassTarget: items.getCompassTarget(freshPlayer),
+    compassTarget,
+    nearbySwitch,
     paused,
     overviewOpen: minimap.isOverviewOpen(),
   });
@@ -600,6 +666,8 @@ function boot() {
       overviewCanvas: document.getElementById('overview-canvas'),
       overviewModal: document.getElementById('overview-modal'),
       floorTabEl: document.getElementById('floor-tab'),
+      floorTabsEl: document.getElementById('floor-tabs'),
+      overviewFloorTabsEl: document.getElementById('overview-floor-tabs'),
     },
     null,
   );
@@ -678,7 +746,7 @@ function boot() {
   ui.syncMuteButtons(audio.isMuted());
 
   window.__MAZE_OVERDRIVE__ = {
-    version: '0.3.2-p3',
+    version: '0.4.1-p4.1',
     getState: () => ({
       paused,
       devOpen: devMode.isOpen(),
@@ -687,6 +755,10 @@ function boot() {
       seed: levelData?.seed,
       worldId: levelData?.worldId,
       level: levelData?.level,
+      floorCount: levelData?.floorCount ?? levelData?.floors?.length ?? 1,
+      ladders: levelData?.ladders || [],
+      holes: levelData?.holes || [],
+      switchStairs: levelData?.switchStairs || [],
       size: levelData?.floors?.[0]?.w,
       spawn: levelData?.spawn,
       exit: levelData?.exit,
@@ -695,7 +767,7 @@ function boot() {
       weapons: weapons.getState(),
       bots: botManager.getState(),
       items: items.getState(),
-      compass: items.getCompassTarget(playerController.getState()),
+      compass: items.getCompassTarget(playerController.getState(), levelData),
       stance: playerController.getStanceLabel(),
       renderStats: worldRenderer.getRenderStats(),
       exploredRatio: minimap.getExploredRatio(),

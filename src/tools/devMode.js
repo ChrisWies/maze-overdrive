@@ -56,6 +56,8 @@ export const DEV_CONTROLS = [
       { kind: 'range', path: 'WALL_HP.brick', label: 'Ziegel-HP', min: 15, max: 180, step: 5 },
       { kind: 'range', path: 'WALL_HP.basalt', label: 'Basalt-HP', min: 40, max: 350, step: 10 },
       { kind: 'range', path: 'CORE_LOOP_CONFIG.countdownBaseSeconds', label: 'Countdown Basis', min: 10, max: 90, step: 2, fmt: 's' },
+      { kind: 'range', path: 'VERTICAL_CONFIG.ladderClimbSpeed', label: 'Leitertempo', min: 2.0, max: 9.0, step: 0.2, fmt: ' m/s' },
+      { kind: 'range', path: 'VERTICAL_CONFIG.holeFallDamage', label: 'Fallloch-Schaden', min: 0, max: 40, step: 2, fmt: ' HP' },
     ],
   },
   {
@@ -419,10 +421,10 @@ function buildPanelDom(el) {
     callbacks.onRevealMap?.();
     setStatusNote('Karte vollständig aufgedeckt.');
   }, true);
-  addQuickBtn('dev-btn-level3', 'Level 3 laden (alle Bots)', () => {
+  addQuickBtn('dev-btn-level3', 'Level 3 (E1–E3)', () => {
     callbacks.onLoadLevel3?.();
     syncControls();
-    setStatusNote('Level 3 geladen (Scout/Hunter/Elite/Zentrale).');
+    setStatusNote('Level 3 geladen (E1–E3, alle Bots & Zentrale).');
   }, true);
   addQuickBtn('dev-btn-reset', 'Standardwerte zurücksetzen', () => {
     clearDevOverrides();

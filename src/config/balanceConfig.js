@@ -354,6 +354,10 @@ export const MAZE_GEN_CONFIG = {
   vaultCount: 2,
   candidateCoreCount: 8,
   spawnClearRadius: 1,
+  levelsPerFloorStep: 1,
+  laddersPerTransition: 2,
+  holesPerTransition: 1,
+  switchesPerTransition: 1,
 };
 
 export const RENDER_CONFIG = {
@@ -399,6 +403,11 @@ export const MINIMAP_CONFIG = {
   fovColor: 'rgba(127, 196, 255, 0.24)',
   playerColor: '#52e5ff',
   spawnColor: '#59d98c',
+  ladderColor: '#ffd147',
+  holeColor: '#ff6a2b',
+  switchOffColor: '#ffaa2b',
+  switchOnColor: '#38f29c',
+  pathGuideColor: 'rgba(82, 229, 255, 0.72)',
 };
 
 export const BOT_STATS = {
@@ -598,12 +607,26 @@ export const WEAPONS_CONFIG = {
   particleGravity: 18.0,
   laserTickInterval: 0.08,
   muzzleFlashDuration: 0.06,
-  hitFlashDuration: 0.35,
+  hitFlashDuration: 0.52,
   crateAmmoRefill: {
     pistol: 16,
     mg: 35,
     laser: 25,
   },
+};
+
+export const VERTICAL_CONFIG = {
+  ladderClimbSpeed: 4.6,
+  ladderInteractRadius: 1.05,
+  ladderStepInterval: 0.45,
+  ladderDismountCooldown: 0.28,
+  holeTriggerRadius: 0.68,
+  holeFallDamage: 14,
+  switchInteractRadius: 2.4,
+  switchPedestalRadius: 0.42,
+  switchPedestalHeight: 1.2,
+  stairSteps: 6,
+  stairStepUpTolerance: 0.68,
 };
 
 export const DEV_OVERRIDES = {};
@@ -625,6 +648,7 @@ const CONFIG_ROOT = {
   AUDIO_CONFIG,
   TIME_ITEMS,
   WEAPONS_CONFIG,
+  VERTICAL_CONFIG,
 };
 
 /**
@@ -674,6 +698,15 @@ export function getLevelSize(worldId = 1, level = 1) {
   const cap = Math.min(globalMax, worldPreset?.maxSize ?? globalMax);
   const lv = Math.max(1, Math.floor(Number(level) || 1));
   return Math.min(cap, base + Math.floor((lv - 1) / perStep) * step);
+}
+
+export function getFloorCount(worldId = 1, level = 1) {
+  const worldPreset = WORLDS[worldId] || WORLDS[1];
+  const startFloors = Math.max(1, worldPreset?.startFloors ?? 1);
+  const maxFloors = Math.max(startFloors, Math.min(3, worldPreset?.maxFloors ?? 3));
+  const perStep = Math.max(1, getBalanceValue('MAZE_GEN_CONFIG.levelsPerFloorStep', MAZE_GEN_CONFIG.levelsPerFloorStep ?? 1));
+  const lv = Math.max(1, Math.floor(Number(level) || 1));
+  return Math.min(maxFloors, startFloors + Math.floor((lv - 1) / perStep));
 }
 
 export function getWallMaxHp(tileType) {

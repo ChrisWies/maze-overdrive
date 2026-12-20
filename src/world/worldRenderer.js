@@ -17,6 +17,7 @@ import {
   UNBREAKABLE_HP_SENTINEL,
   getBalanceValue,
 } from '../config/balanceConfig.js';
+import { hasFloorOpening, hasCeilingOpening } from './mazeGenerator.js';
 
 let container = null;
 let scene = null;
@@ -526,6 +527,73 @@ function getDamageColor(hp, maxHp, outColor) {
   return outColor.setRGB(s, s * (0.9 + 0.1 * ratio), s * (0.85 + 0.15 * ratio));
 }
 
+function createCutoutPlaneGeometry(x0, z0, x1, z1, isExcluded, faceUp) {
+  const cs = WORLD_METRICS.cellSize;
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const ny = faceUp ? 1 : -1;
+
+  for (let gz = z0; gz < z1; gz++) {
+    for (let gx = x0; gx < x1; gx++) {
+      if (isExcluded(gx, gz)) continue;
+      const ax = gx * cs;
+      const bx = (gx + 1) * cs;
+      const az = gz * cs;
+      const bz = (gz + 1) * cs;
+
+      if (faceUp) {
+        // CCW facing +Y
+        positions.push(
+          ax, 0, az,
+          ax, 0, bz,
+          bx, 0, bz,
+          ax, 0, az,
+          bx, 0, bz,
+          bx, 0, az,
+        );
+        uvs.push(
+          0, 0,
+          0, 1,
+          1, 1,
+          0, 0,
+          1, 1,
+          1, 0,
+        );
+      } else {
+        // CCW facing -Y
+        positions.push(
+          ax, 0, az,
+          bx, 0, bz,
+          ax, 0, bz,
+          ax, 0, az,
+          bx, 0, az,
+          bx, 0, bz,
+        );
+        uvs.push(
+          0, 0,
+          1, 1,
+          0, 1,
+          0, 0,
+          1, 0,
+          1, 1,
+        );
+      }
+      for (let i = 0; i < 6; i++) {
+        normals.push(0, ny, 0);
+      }
+    }
+  }
+
+  if (positions.length === 0) return null;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.computeBoundingSphere();
+  return geom;
+}
+
 export function rebuildChunk(floorIdx, cx, cz) {
   if (!scene || !levelRef) return;
   const floor = levelRef.floors[floorIdx];
@@ -547,6 +615,7 @@ export function rebuildChunk(floorIdx, cx, cz) {
   const hh = WORLD_METRICS.halfWallHeight;
   const cr = WORLD_METRICS.crateSize;
   const floorY = floorIdx * WORLD_METRICS.floorHeight;
+  const bounds = floor.activeBounds || { minX: 0, minZ: 0, maxX: floor.w - 1, maxZ: floor.h - 1 };
 
   const x0 = cx * chunkSize;
   const z0 = cz * chunkSize;
@@ -556,12 +625,30 @@ export function rebuildChunk(floorIdx, cx, cz) {
   const cellsD = z1 - z0;
   if (cellsW <= 0 || cellsD <= 0) return;
 
+  const isOutsideActive = (gx, gz) =>
+    gx < bounds.minX || gx > bounds.maxX || gz < bounds.minZ || gz > bounds.maxZ;
+  const isFloorExcluded = (gx, gz) =>
+    isOutsideActive(gx, gz) || hasFloorOpening(floorIdx, gx, gz, levelRef, true);
+  const isCeilExcluded = (gx, gz) =>
+    isOutsideActive(gx, gz) || hasCeilingOpening(floorIdx, gx, gz, levelRef, true);
+
+  let anyFloorExcluded = false;
+  let anyCeilExcluded = false;
+  for (let gz = z0; gz < z1 && (!anyFloorExcluded || !anyCeilExcluded); gz++) {
+    for (let gx = x0; gx < x1; gx++) {
+      if (!anyFloorExcluded && isFloorExcluded(gx, gz)) anyFloorExcluded = true;
+      if (!anyCeilExcluded && isCeilExcluded(gx, gz)) anyCeilExcluded = true;
+      if (anyFloorExcluded && anyCeilExcluded) break;
+    }
+  }
+
   const group = new THREE.Group();
   const buckets = new Map();
   const instanceIndexByCell = new Map();
 
   for (let gz = z0; gz < z1; gz++) {
     for (let gx = x0; gx < x1; gx++) {
+      if (isOutsideActive(gx, gz)) continue;
       const idx = gz * floor.w + gx;
       const t = floor.cells[idx];
       if (t === TILE.EMPTY) continue;
@@ -613,17 +700,41 @@ export function rebuildChunk(floorIdx, cx, cz) {
     meshByType.set(tileType, mesh);
   }
 
-  // Floor & ceiling planes for this chunk
+  // Floor & ceiling planes (single merged cutout mesh per chunk when shafts/inactive area exist)
   const floorColorIdx = Math.min(floorIdx, sharedMaterials.floors.length - 1);
-  const floorGeom = createTiledPlaneGeometry(cellsW, cellsD, true);
-  const floorMesh = new THREE.Mesh(floorGeom, sharedMaterials.floors[floorColorIdx]);
-  floorMesh.position.set((x0 + cellsW * 0.5) * cs, floorY, (z0 + cellsD * 0.5) * cs);
+  const planes = [];
+  if (!anyFloorExcluded) {
+    const floorGeom = createTiledPlaneGeometry(cellsW, cellsD, true);
+    const floorMesh = new THREE.Mesh(floorGeom, sharedMaterials.floors[floorColorIdx]);
+    floorMesh.position.set((x0 + cellsW * 0.5) * cs, floorY, (z0 + cellsD * 0.5) * cs);
+    group.add(floorMesh);
+    planes.push(floorMesh);
+  } else {
+    const floorGeom = createCutoutPlaneGeometry(x0, z0, x1, z1, isFloorExcluded, true);
+    if (floorGeom) {
+      const floorMesh = new THREE.Mesh(floorGeom, sharedMaterials.floors[floorColorIdx]);
+      floorMesh.position.set(0, floorY, 0);
+      group.add(floorMesh);
+      planes.push(floorMesh);
+    }
+  }
 
-  const ceilGeom = createTiledPlaneGeometry(cellsW, cellsD, false);
-  const ceilMesh = new THREE.Mesh(ceilGeom, sharedMaterials.ceilings[floorColorIdx]);
-  ceilMesh.position.set((x0 + cellsW * 0.5) * cs, floorY + wh, (z0 + cellsD * 0.5) * cs);
+  if (!anyCeilExcluded) {
+    const ceilGeom = createTiledPlaneGeometry(cellsW, cellsD, false);
+    const ceilMesh = new THREE.Mesh(ceilGeom, sharedMaterials.ceilings[floorColorIdx]);
+    ceilMesh.position.set((x0 + cellsW * 0.5) * cs, floorY + wh, (z0 + cellsD * 0.5) * cs);
+    group.add(ceilMesh);
+    planes.push(ceilMesh);
+  } else {
+    const ceilGeom = createCutoutPlaneGeometry(x0, z0, x1, z1, isCeilExcluded, false);
+    if (ceilGeom) {
+      const ceilMesh = new THREE.Mesh(ceilGeom, sharedMaterials.ceilings[floorColorIdx]);
+      ceilMesh.position.set(0, floorY + wh, 0);
+      group.add(ceilMesh);
+      planes.push(ceilMesh);
+    }
+  }
 
-  group.add(floorMesh, ceilMesh);
   scene.add(group);
 
   const minX = x0 * cs;
@@ -643,7 +754,7 @@ export function rebuildChunk(floorIdx, cx, cz) {
     meshes,
     meshByType,
     instanceIndexByCell,
-    planes: [floorMesh, ceilMesh],
+    planes,
   });
 }
 
@@ -867,12 +978,12 @@ function initEntityPools() {
   entitySolidPool = makePoolMesh(
     new THREE.BoxGeometry(1, 1, 1),
     new THREE.MeshLambertMaterial({ color: 0xffffff }),
-    260,
+    460,
   );
   entityGlowPool = makePoolMesh(
     new THREE.BoxGeometry(1, 1, 1),
     new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    180,
+    320,
   );
   entityShieldPool = makePoolMesh(
     new THREE.SphereGeometry(1, 10, 8),
@@ -897,7 +1008,7 @@ const entityScale = new THREE.Vector3();
 const entityQuat = new THREE.Quaternion();
 
 function pushSolidBox(x, y, z, sx, sy, sz, yaw, colorHex) {
-  if (!entitySolidPool || solidCursor >= 260) return;
+  if (!entitySolidPool || solidCursor >= 460) return;
   entityPos.set(x, y, z);
   entityScale.set(sx, sy, sz);
   tempEuler.set(0, yaw, 0);
@@ -910,7 +1021,7 @@ function pushSolidBox(x, y, z, sx, sy, sz, yaw, colorHex) {
 }
 
 function pushGlowBox(x, y, z, sx, sy, sz, yaw, colorHex) {
-  if (!entityGlowPool || glowCursor >= 180) return;
+  if (!entityGlowPool || glowCursor >= 320) return;
   entityPos.set(x, y, z);
   entityScale.set(sx, sy, sz);
   tempEuler.set(0, yaw, 0);
@@ -923,7 +1034,7 @@ function pushGlowBox(x, y, z, sx, sy, sz, yaw, colorHex) {
 }
 
 function pushGlowBeam(start, end, thickness, colorHex) {
-  if (!entityGlowPool || glowCursor >= 180) return;
+  if (!entityGlowPool || glowCursor >= 320) return;
   tempVecA.set(start.x, start.y, start.z);
   tempVecB.set(end.x, end.y, end.z);
   tempVecC.subVectors(tempVecB, tempVecA);
@@ -999,9 +1110,11 @@ function updateEntities(dt, playerState, botsState, itemsState) {
   const emitLowHpSparks = botSparkTimer >= 0.14;
   if (emitLowHpSparks) botSparkTimer = 0;
 
+  const isNearFloor = (fi) => Math.abs((fi ?? 0) - activeFloor) <= 1;
+
   // 1. Bots (3-5 distinct blocks + weapon barrel + eye/visor + elite core/shield + warn laser)
   for (const bot of botsState?.bots || []) {
-    if (!bot.alive || bot.floorIndex !== activeFloor) continue;
+    if (!bot.alive || !isNearFloor(bot.floorIndex)) continue;
     const yaw = bot.yaw ?? 0;
     const fwdX = -Math.sin(yaw);
     const fwdZ = -Math.cos(yaw);
@@ -1063,7 +1176,7 @@ function updateEntities(dt, playerState, botsState, itemsState) {
 
   // 2. Bot Spawner Terminals
   for (const sp of botsState?.spawners || []) {
-    if (!sp.alive || sp.floorIndex !== activeFloor) continue;
+    if (!sp.alive || !isNearFloor(sp.floorIndex)) continue;
     const flash = sp.hitFlash > 0;
     const lightHex = sp.exhausted ? '#5b6472' : (Math.sin(t * 5) > 0 ? '#c05cff' : '#8038cc');
     pushSolidBox(sp.x, sp.y + 0.3, sp.z, 1.32, 0.6, 1.32, 0, flash ? '#ffffff' : '#323846');
@@ -1074,7 +1187,7 @@ function updateEntities(dt, playerState, botsState, itemsState) {
 
   // 3. 8 Reactor Cores
   for (const core of itemsState?.cores || []) {
-    if (core.collected || core.floorIndex !== activeFloor) continue;
+    if (core.collected || !isNearFloor(core.floorIndex)) continue;
     const cy = core.y + 1.05 + Math.sin(t * 3.0 + core.id) * 0.16;
     pushGem(core.x, cy, core.z, 0.92, t * 1.8 + core.id, '#36f5ff');
     pushRing(core.x, cy, core.z, 0.82, Math.PI * 0.38, t * 2.2 + core.id, '#ffe066');
@@ -1082,7 +1195,7 @@ function updateEntities(dt, playerState, botsState, itemsState) {
 
   // 4. Pickups (Medkits, Ammo Packs, Weak Shield)
   for (const item of itemsState?.pickups || []) {
-    if (item.collected || item.floorIndex !== activeFloor) continue;
+    if (item.collected || !isNearFloor(item.floorIndex)) continue;
     const bob = Math.sin(t * 2.8 + item.id) * 0.08;
     const py = item.y + 0.55 + bob;
     if (item.kind.startsWith('medkit_')) {
@@ -1101,14 +1214,14 @@ function updateEntities(dt, playerState, botsState, itemsState) {
 
   // 5. Ammo Dispensers
   for (const d of itemsState?.dispensers || []) {
-    if (d.floorIndex !== activeFloor) continue;
+    if (!isNearFloor(d.floorIndex)) continue;
     pushSolidBox(d.x, d.y + 0.85, d.z, 0.9, 1.7, 0.52, 0, '#2c3d4f');
     pushGlowBox(d.x, d.y + 1.25, d.z, 0.55, 0.48, 0.58, 0, d.ready ? '#42d985' : '#4a5568');
   }
 
   // 6. Exit Portal
   const ex = itemsState?.exit;
-  if (ex && ex.floorIndex === activeFloor) {
+  if (ex && isNearFloor(ex.floorIndex)) {
     const active = Boolean(ex.active);
     const frameCol = active ? '#2ea86f' : '#3a4654';
     const glowCol = active ? '#4aff9d' : '#516173';
@@ -1119,6 +1232,108 @@ function updateEntities(dt, playerState, botsState, itemsState) {
     if (active) {
       pushRing(ex.x, ex.y + 1.35, ex.z, 0.82, t * 2.0, t * 1.3, '#c4ffe0');
       pushGlowBox(ex.x, ex.y + 1.35, ex.z, 1.25, 2.2, 0.08, 0, '#30e888');
+    }
+  }
+
+  // 7. Ladders (shaft collar + rails + 10 gold rungs)
+  const cs = WORLD_METRICS.cellSize;
+  const touchesActive = (a, b) => Math.abs(a - activeFloor) <= 1 || Math.abs(b - activeFloor) <= 1;
+  for (const ladder of levelRef?.ladders || []) {
+    if (!touchesActive(ladder.fromFloor, ladder.toFloor)) continue;
+    const bY = ladder.bottomY ?? ladder.fromFloor * WORLD_METRICS.floorHeight;
+    const tY = ladder.topY ?? ladder.toFloor * WORLD_METRICS.floorHeight;
+    const collarY = bY + WORLD_METRICS.wallHeight + 0.21;
+    const accent = FLOOR_COLORS[Math.min(ladder.toFloor, FLOOR_COLORS.length - 1)]?.accentHex || '#7fa4c4';
+    // 4 shaft collar strips between ceiling and upper floor slab
+    pushSolidBox(ladder.x, collarY, ladder.z - cs * 0.5, cs, 0.42, 0.08, 0, accent);
+    pushSolidBox(ladder.x, collarY, ladder.z + cs * 0.5, cs, 0.42, 0.08, 0, accent);
+    pushSolidBox(ladder.x - cs * 0.5, collarY, ladder.z, 0.08, 0.42, cs, 0, accent);
+    pushSolidBox(ladder.x + cs * 0.5, collarY, ladder.z, 0.08, 0.42, cs, 0, accent);
+    // Glowing rim strips on upper floor
+    pushGlowBox(ladder.x, tY + 0.025, ladder.z - cs * 0.48, cs, 0.04, 0.06, 0, '#ffd147');
+    pushGlowBox(ladder.x, tY + 0.025, ladder.z + cs * 0.48, cs, 0.04, 0.06, 0, '#ffd147');
+    pushGlowBox(ladder.x - cs * 0.48, tY + 0.025, ladder.z, 0.06, 0.04, cs, 0, '#ffd147');
+    pushGlowBox(ladder.x + cs * 0.48, tY + 0.025, ladder.z, 0.06, 0.04, cs, 0, '#ffd147');
+
+    const adx = ladder.attachDir?.dx ?? 1;
+    const adz = ladder.attachDir?.dz ?? 0;
+    const px = -adz;
+    const pz = adx;
+    const railYaw = Math.atan2(adx, adz);
+    const ox = ladder.x + adx * 0.78;
+    const oz = ladder.z + adz * 0.78;
+    const railH = 3.95;
+    const railCy = bY + railH * 0.5;
+    // 2 vertical steel side rails extending above topY as grab rails
+    pushSolidBox(ox + px * 0.31, railCy, oz + pz * 0.31, 0.09, railH, 0.09, railYaw, '#94a3b8');
+    pushSolidBox(ox - px * 0.31, railCy, oz - pz * 0.31, 0.09, railH, 0.09, railYaw, '#94a3b8');
+    // 10 yellow-gold rungs
+    for (let r = 0; r < 10; r++) {
+      const ry = bY + 0.28 + (r / 9) * (tY + 0.06 - (bY + 0.28));
+      pushGlowBox(ox, ry, oz, 0.68, 0.07, 0.07, railYaw, '#ffd147');
+    }
+  }
+
+  // 8. Fall Holes (dark slab liner + bright hazard warning rim)
+  for (const hole of levelRef?.holes || []) {
+    if (!touchesActive(hole.fromFloor, hole.toFloor)) continue;
+    const bY = hole.bottomY ?? hole.toFloor * WORLD_METRICS.floorHeight;
+    const tY = hole.topY ?? hole.fromFloor * WORLD_METRICS.floorHeight;
+    const linerY = bY + WORLD_METRICS.wallHeight + 0.2;
+    pushSolidBox(hole.x, linerY, hole.z - cs * 0.5, cs, 0.4, 0.08, 0, '#1e1b18');
+    pushSolidBox(hole.x, linerY, hole.z + cs * 0.5, cs, 0.4, 0.08, 0, '#1e1b18');
+    pushSolidBox(hole.x - cs * 0.5, linerY, hole.z, 0.08, 0.4, cs, 0, '#1e1b18');
+    pushSolidBox(hole.x + cs * 0.5, linerY, hole.z, 0.08, 0.4, cs, 0, '#1e1b18');
+    const warnCol = Math.sin(t * 4.5 + hole.id) > 0 ? '#ff6a2b' : '#cc3d18';
+    pushGlowBox(hole.x, tY + 0.025, hole.z - cs * 0.47, cs, 0.04, 0.09, 0, warnCol);
+    pushGlowBox(hole.x, tY + 0.025, hole.z + cs * 0.47, cs, 0.04, 0.09, 0, warnCol);
+    pushGlowBox(hole.x - cs * 0.47, tY + 0.025, hole.z, 0.09, 0.04, cs, 0, warnCol);
+    pushGlowBox(hole.x + cs * 0.47, tY + 0.025, hole.z, 0.09, 0.04, cs, 0, warnCol);
+  }
+
+  // 9. Switch-Stairs & Pedestals
+  for (const sw of levelRef?.switchStairs || []) {
+    if (!touchesActive(sw.fromFloor, sw.toFloor)) continue;
+    const isOn = Boolean(sw.active);
+    const btnCol = isOn ? '#38f29c' : (Math.sin(t * 4 + sw.id) > 0 ? '#ffaa2b' : '#d97706');
+    for (const ped of [sw.pedestal, sw.topPedestal]) {
+      if (!ped) continue;
+      pushSolidBox(ped.x, ped.y + 0.12, ped.z, 0.72, 0.24, 0.72, 0, '#334155');
+      pushSolidBox(ped.x, ped.y + 0.62, ped.z, 0.36, 0.88, 0.36, 0, '#475569');
+      pushGlowBox(ped.x, ped.y + 1.15, ped.z, 0.32, 0.2, 0.32, t * 0.8, btnCol);
+      pushGlowBox(ped.x, ped.y + 0.62, ped.z + 0.2, 0.08, 0.72, 0.06, 0, btnCol);
+    }
+
+    const bY = sw.bottomY ?? sw.fromFloor * WORLD_METRICS.floorHeight;
+    const tY = sw.topY ?? sw.toFloor * WORLD_METRICS.floorHeight;
+    const dx = sw.dir?.dx ?? 1;
+    const dz = sw.dir?.dz ?? 0;
+    const treadYaw = Math.atan2(dx, dz);
+
+    if (!isOn) {
+      // Closed metallic hatch slabs sealing the opening on cells[1] and cells[2]
+      for (const cell of [sw.cells?.[1], sw.cells?.[2]]) {
+        if (!cell) continue;
+        const hx = (cell.gx + 0.5) * cs;
+        const hz = (cell.gz + 0.5) * cs;
+        pushSolidBox(hx, bY + WORLD_METRICS.wallHeight + 0.2, hz, 1.96, 0.38, 1.96, 0, '#3b4252');
+        pushGlowBox(hx, tY + 0.025, hz, 1.5, 0.03, 0.12, treadYaw, '#ffaa2b');
+        pushGlowBox(hx, bY + WORLD_METRICS.wallHeight - 0.025, hz, 1.5, 0.03, 0.12, treadYaw, '#ffaa2b');
+      }
+    } else {
+      // 6 solid stepped treads rising smoothly from bY to tY
+      const anim = Math.max(0.08, Math.min(1, sw.animProgress ?? 1));
+      const fh = WORLD_METRICS.floorHeight;
+      const originX = (sw.cells[0].gx + 0.5 - dx * 0.5) * cs;
+      const originZ = (sw.cells[0].gz + 0.5 - dz * 0.5) * cs;
+      for (let i = 0; i < 6; i++) {
+        const u = (i + 0.5) * (cs * 0.5);
+        const stepTop = ((i + 1) / 6) * fh * anim;
+        const tx = originX + dx * u;
+        const tz = originZ + dz * u;
+        pushSolidBox(tx, bY + stepTop * 0.5, tz, cs * 0.94, Math.max(0.08, stepTop), cs * 0.49, treadYaw, '#55677d');
+        pushGlowBox(tx - dx * (cs * 0.21), bY + stepTop + 0.015, tz - dz * (cs * 0.21), cs * 0.92, 0.04, 0.08, treadYaw, '#38f29c');
+      }
     }
   }
 
@@ -1495,21 +1710,25 @@ function handleResize() {
 function updateChunkVisibility(playerX, playerZ, activeFloor) {
   const cullDist = getBalanceValue('RENDER_CONFIG.chunkCullDistance', RENDER_CONFIG.chunkCullDistance);
   const cullDistSq = cullDist * cullDist;
+  const adjCullDistSq = 24 * 24;
   let visible = 0;
 
   for (let f = 0; f < floorsChunks.length; f++) {
-    const isVisibleFloor = Math.abs(f - activeFloor) <= 0;
-    for (const entry of floorsChunks[f].values()) {
-      if (!isVisibleFloor) {
+    const floorDiff = Math.abs(f - activeFloor);
+    if (floorDiff > 1) {
+      for (const entry of floorsChunks[f].values()) {
         entry.group.visible = false;
-        continue;
       }
+      continue;
+    }
+    const maxDistSq = floorDiff === 0 ? cullDistSq : adjCullDistSq;
+    for (const entry of floorsChunks[f].values()) {
       // Closest point on chunk AABB to player XZ so nearby chunks never pop prematurely
       const clampedX = Math.max(entry.minX, Math.min(entry.maxX, playerX));
       const clampedZ = Math.max(entry.minZ, Math.min(entry.maxZ, playerZ));
       const dx = playerX - clampedX;
       const dz = playerZ - clampedZ;
-      const inRange = dx * dx + dz * dz <= cullDistSq;
+      const inRange = dx * dx + dz * dz <= maxDistSq;
       entry.group.visible = inRange;
       if (inRange) visible++;
     }

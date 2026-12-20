@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MazeOverdrive — Phase 3</title>
+    <title>MazeOverdrive — Phase 4.1</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b1017'/%3E%3Cpath d='M6 6h20v20H6z' fill='none' stroke='%2352e5ff' stroke-width='2.5'/%3E%3Cpath d='M12 6v14h8v-8h-4' fill='none' stroke='%237fa4c4' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%2352e5ff'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./src/styles/main.css" />
   </head>
@@ -44,7 +44,7 @@
 
     <!-- Top-Left Telemetry Strip -->
     <aside id="hud-telemetry" class="hud-panel" aria-live="off">
-      <div class="hud-title">MAZEOVERDRIVE <span class="badge-p1">P3</span></div>
+      <div class="hud-title">MAZEOVERDRIVE <span class="badge-p1">P4.1</span></div>
       <div class="telemetry-grid">
         <span class="label">FPS</span><span id="stat-fps" class="val">--</span>
         <span class="label">Frame</span><span id="stat-frame" class="val">-- ms</span>
@@ -62,7 +62,7 @@
         <span class="label">Zerstört</span><span id="stat-destroyed" class="val">0</span>
         <span class="label">Abpraller</span><span id="stat-ricochets" class="val">0</span>
       </div>
-      <div class="hud-hint">LMB: Feuern &middot; 1–4: Waffe &middot; N: Ton &middot; Tab: Karte &middot; F2: Dev &middot; ESC: Menü</div>
+      <div class="hud-hint">LMB: Feuern &middot; E: Schalter &middot; 1–4: Waffe &middot; Tab: Karte &middot; F2: Dev &middot; ESC: Menü</div>
     </aside>
 
     <!-- Bottom-Left Vitality HUD -->
@@ -111,7 +111,7 @@
     <!-- Top-Right Minimap Panel -->
     <aside id="minimap-panel" class="hud-panel">
       <div class="minimap-header">
-        <span id="floor-tab" class="floor-tab">E1</span>
+        <div id="floor-tabs" class="floor-tabs"><span id="floor-tab" class="floor-tab is-active">E1</span></div>
         <span class="minimap-label">RADAR &middot; FoW</span>
       </div>
       <canvas id="minimap-canvas"></canvas>
@@ -125,6 +125,7 @@
             <h2>Etagen-Gesamtkarte (<span id="overview-floor-label">E1</span>)</h2>
             <p class="overview-sub">Seed: <span id="overview-seed">W01-L001</span> &middot; <span id="overview-explored">0%</span> erkundet</p>
           </div>
+          <div id="overview-floor-tabs" class="overview-floor-tabs" aria-label="Etage wählen"></div>
           <button id="btn-close-overview" class="btn btn-secondary" type="button">Schließen (Tab)</button>
         </div>
         <canvas id="overview-canvas"></canvas>
@@ -134,6 +135,9 @@
           <span><i class="swatch soft"></i>Sandstein</span>
           <span><i class="swatch basalt"></i>Basalt</span>
           <span><i class="swatch half"></i>Deckung</span>
+          <span><i class="swatch ladder"></i>Leiter</span>
+          <span><i class="swatch hole"></i>Fallloch</span>
+          <span><i class="swatch switch"></i>Schalter</span>
           <span><i class="swatch core"></i>Kern</span>
           <span><i class="swatch exit"></i>Ausgang</span>
           <span><i class="swatch spawner"></i>Zentrale</span>
@@ -173,12 +177,12 @@
     <!-- Start / Pause Menu Overlay -->
     <div id="menu-overlay" class="modal-backdrop is-open">
       <div class="menu-card">
-        <div class="menu-kicker">3D-VOXEL-LABYRINTH-SHOOTER &middot; PHASE 3</div>
+        <div class="menu-kicker">3D-VOXEL-LABYRINTH-SHOOTER &middot; PHASE 4.1</div>
         <h1>MazeOverdrive</h1>
         <p class="menu-desc">
-          Startet auf <code>20×20</code> (+5 je Level): Finde alle <code>8 Reaktorkerne</code>,
-          bekämpfe <code>Scouts / Hunters / Elites</code> &amp; <code>Bot-Zentralen</code> und
-          entkomme vor dem <code>Countdown</code>!
+          Startet auf <code>20×20</code> (+5 je Level), ab Level 2–3 mit <code>E1–E3 Etagen</code>:
+          Nutze <code>Leitern</code>, <code>Falllöcher</code> &amp; <code>Schalter-Podeste</code>, finde alle
+          <code>8 Reaktorkerne</code> und entkomme vor dem <code>Countdown</code>!
         </p>
 
         <div class="seed-row">
@@ -204,14 +208,15 @@
         </div>
 
         <div class="controls-grid">
-          <div><kbd>WASD</kbd> / <kbd>↑↓←→</kbd></div><div>Laufen</div>
+          <div><kbd>WASD</kbd> / <kbd>↑↓←→</kbd></div><div>Laufen / Leiter hoch- &amp; runterklettern</div>
           <div><kbd>LMB</kbd></div><div>Schießen / Laserkeule schlagen</div>
+          <div><kbd>E</kbd> (oder Schuss)</div><div>Schalter-Podest aktivieren (Treppe ausfahren)</div>
           <div><kbd>1</kbd>–<kbd>4</kbd> / <kbd>Mausrad</kbd></div><div>Waffe wechseln</div>
           <div><kbd>Maus</kbd> / <kbd>RMB</kbd> / <kbd>Q</kbd><kbd>E</kbd></div><div>Umsehen (Lock oder Rechtsklick ziehen)</div>
-          <div><kbd>Leertaste</kbd></div><div>Springen (über Deckung)</div>
-          <div><kbd>C</kbd> / <kbd>Strg</kbd></div><div>Ducken (Sichtschutz hinter halbhoher Wand)</div>
+          <div><kbd>Leertaste</kbd></div><div>Springen / Leiter hochklettern</div>
+          <div><kbd>C</kbd> / <kbd>Strg</kbd></div><div>Ducken / Leiter runterklettern</div>
           <div><kbd>N</kbd></div><div>Ton stummschalten / aktivieren</div>
-          <div><kbd>Tab</kbd> / <kbd>M</kbd></div><div>Gesamtkarte öffnen/schließen</div>
+          <div><kbd>Tab</kbd> / <kbd>M</kbd></div><div>Gesamtkarte (E1–E3 Tabs)</div>
           <div><kbd>F2</kbd></div><div>Dev-Regler (Live-Balancing &amp; Export)</div>
           <div><kbd>Strg</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd></div><div>Cheat-Modus (Unverwundbar &amp; Munition)</div>
           <div><kbd>ESC</kbd></div><div>Pause-Menü</div>

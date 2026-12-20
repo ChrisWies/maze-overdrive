@@ -23,8 +23,15 @@ let overviewCanvas = null;
 let overviewCtx = null;
 let overviewModal = null;
 let floorTabEl = null;
+let floorTabsEl = null;
+let overviewFloorTabsEl = null;
+let overviewFloorLabelEl = null;
+let overviewExploredEl = null;
 let overviewOpen = false;
 let activeFloor = 0;
+let overviewFloorIdx = null;
+let renderedFloorCount = 0;
+let lastRenderCtx = null;
 
 function markExplored(floor, gx, gz) {
   const idx = gz * floor.w + gx;
@@ -128,11 +135,124 @@ function drawPlayerMarker(ctx, px, py, yaw, size, fovDeg, cellPx) {
   ctx.restore();
 }
 
-function drawRadarEntities(ctx, toCanvas, clampRadius, centerPx, floor, floorIdx, playerState, botsState, itemsState, cellPx) {
+function drawRadarEntities(ctx, toCanvas, clampRadius, centerPx, floor, floorIdx, playerState, botsState, itemsState, cellPx, compassTarget) {
   const cs = WORLD_METRICS.cellSize;
   const now = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
   const isExploredCell = (gx, gz) =>
     gx >= 0 && gz >= 0 && gx < floor.w && gz < floor.h && floor.explored[gz * floor.w + gx] === 1;
+
+  // 0. Explored-only dotted path breadcrumbs from 3D BFS compass
+  if (compassTarget?.pathCells?.length > 1) {
+    const pathCol = getBalanceValue('MINIMAP_CONFIG.pathGuideColor', MINIMAP_CONFIG.pathGuideColor || 'rgba(82, 229, 255, 0.72)');
+    ctx.save();
+    ctx.strokeStyle = pathCol;
+    ctx.lineWidth = Math.max(1.5, cellPx * 0.22);
+    ctx.setLineDash([Math.max(2, cellPx * 0.38), Math.max(2, cellPx * 0.32)]);
+    ctx.beginPath();
+    let started = false;
+    for (const node of compassTarget.pathCells) {
+      if (node.f !== floorIdx) continue;
+      if (!isExploredCell(node.gx, node.gz)) break;
+      const pt = toCanvas(node.gx + 0.5, node.gz + 0.5);
+      if (!pt) continue;
+      if (!started) {
+        ctx.moveTo(pt.x, pt.y);
+        started = true;
+      } else {
+        ctx.lineTo(pt.x, pt.y);
+      }
+    }
+    if (started) ctx.stroke();
+    ctx.restore();
+  }
+
+  // 0b. Vertical links (ladders, fall holes, switch-stairs & pedestals)
+  const ladderCol = getBalanceValue('MINIMAP_CONFIG.ladderColor', MINIMAP_CONFIG.ladderColor || '#ffd147');
+  const holeCol = getBalanceValue('MINIMAP_CONFIG.holeColor', MINIMAP_CONFIG.holeColor || '#ff6a2b');
+  const swOffCol = getBalanceValue('MINIMAP_CONFIG.switchOffColor', MINIMAP_CONFIG.switchOffColor || '#ffaa2b');
+  const swOnCol = getBalanceValue('MINIMAP_CONFIG.switchOnColor', MINIMAP_CONFIG.switchOnColor || '#38f29c');
+
+  for (const l of levelRef?.ladders || []) {
+    if (l.fromFloor !== floorIdx && l.toFloor !== floorIdx) continue;
+    if (!isExploredCell(l.gx, l.gz)) continue;
+    const pt = toCanvas(l.gx + 0.5, l.gz + 0.5);
+    if (!pt) continue;
+    const s = Math.max(3.5, cellPx * 0.48);
+    ctx.save();
+    ctx.strokeStyle = ladderCol;
+    ctx.lineWidth = Math.max(1.2, cellPx * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(pt.x - s * 0.6, pt.y - s * 0.7);
+    ctx.lineTo(pt.x - s * 0.6, pt.y + s * 0.7);
+    ctx.moveTo(pt.x + s * 0.6, pt.y - s * 0.7);
+    ctx.lineTo(pt.x + s * 0.6, pt.y + s * 0.7);
+    ctx.moveTo(pt.x - s * 0.6, pt.y - s * 0.3);
+    ctx.lineTo(pt.x + s * 0.6, pt.y - s * 0.3);
+    ctx.moveTo(pt.x - s * 0.6, pt.y + s * 0.3);
+    ctx.lineTo(pt.x + s * 0.6, pt.y + s * 0.3);
+    ctx.stroke();
+    ctx.fillStyle = ladderCol;
+    ctx.font = `bold ${Math.max(8, Math.round(cellPx * 0.85))}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(l.fromFloor === floorIdx ? '▲' : '▼', pt.x, pt.y - s * 0.85);
+    ctx.restore();
+  }
+
+  for (const h of levelRef?.holes || []) {
+    if (h.fromFloor !== floorIdx && h.toFloor !== floorIdx) continue;
+    if (!isExploredCell(h.gx, h.gz)) continue;
+    const pt = toCanvas(h.gx + 0.5, h.gz + 0.5);
+    if (!pt) continue;
+    const s = Math.max(4, cellPx * 0.78);
+    ctx.save();
+    ctx.strokeStyle = holeCol;
+    ctx.fillStyle = h.fromFloor === floorIdx ? 'rgba(20, 8, 4, 0.78)' : 'rgba(255, 106, 43, 0.16)';
+    ctx.lineWidth = Math.max(1.4, cellPx * 0.18);
+    ctx.fillRect(pt.x - s * 0.5, pt.y - s * 0.5, s, s);
+    ctx.strokeRect(pt.x - s * 0.5, pt.y - s * 0.5, s, s);
+    ctx.restore();
+  }
+
+  for (const sw of levelRef?.switchStairs || []) {
+    const col = sw.active ? swOnCol : swOffCol;
+    const ped = sw.pedestal?.floorIndex === floorIdx
+      ? sw.pedestal
+      : (sw.topPedestal?.floorIndex === floorIdx ? sw.topPedestal : null);
+    if (ped && isExploredCell(ped.gx, ped.gz)) {
+      const pt = toCanvas(ped.gx + 0.5, ped.gz + 0.5);
+      if (pt) {
+        const r = Math.max(3.2, cellPx * 0.45);
+        ctx.save();
+        ctx.fillStyle = col;
+        ctx.strokeStyle = '#090d14';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y - r);
+        ctx.lineTo(pt.x + r, pt.y);
+        ctx.lineTo(pt.x, pt.y + r);
+        ctx.lineTo(pt.x - r, pt.y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    if (sw.active && (sw.fromFloor === floorIdx || sw.toFloor === floorIdx)) {
+      for (const cell of sw.cells || []) {
+        if (!isExploredCell(cell.gx, cell.gz)) continue;
+        const pt = toCanvas(cell.gx + 0.5, cell.gz + 0.5);
+        if (!pt) continue;
+        ctx.save();
+        ctx.fillStyle = 'rgba(56, 242, 156, 0.35)';
+        ctx.strokeStyle = swOnCol;
+        ctx.lineWidth = 1;
+        const s = Math.max(3, cellPx * 0.72);
+        ctx.fillRect(pt.x - s * 0.5, pt.y - s * 0.5, s, s);
+        ctx.strokeRect(pt.x - s * 0.5, pt.y - s * 0.5, s, s);
+        ctx.restore();
+      }
+    }
+  }
 
   // 1. Nearby item blips (neutral pale dot within trackerRangeCells until explored)
   const trackerRange = getBalanceValue('AUDIO_CONFIG.trackerRangeCells', AUDIO_CONFIG.trackerRangeCells) * cs;
@@ -272,7 +392,7 @@ function drawRadarEntities(ctx, toCanvas, clampRadius, centerPx, floor, floorIdx
   }
 }
 
-function renderCornerMinimap(playerState, botsState, itemsState) {
+function renderCornerMinimap(playerState, botsState, itemsState, compassTarget) {
   if (!minimapCtx || !minimapCanvas || !levelRef) return;
   const floorIdx = playerState.floorIndex ?? 0;
   const floor = levelRef.floors[floorIdx];
@@ -334,7 +454,7 @@ function renderCornerMinimap(playerState, botsState, itemsState) {
     if (!allowOut && (x < -10 || y < -10 || x > size + 10 || y > size + 10)) return null;
     return { x, y };
   };
-  drawRadarEntities(minimapCtx, toCorner, size * 0.44, centerPx, floor, floorIdx, playerState, botsState, itemsState, cellPx);
+  drawRadarEntities(minimapCtx, toCorner, size * 0.44, centerPx, floor, floorIdx, playerState, botsState, itemsState, cellPx, compassTarget);
 
   const fov = getBalanceValue('PLAYER_CONFIG.fov', PLAYER_CONFIG.fov);
   drawPlayerMarker(minimapCtx, centerPx, centerPx, playerState.yaw, Math.max(5.5, cellPx * 0.9), fov, cellPx);
@@ -346,9 +466,10 @@ function renderCornerMinimap(playerState, botsState, itemsState) {
   minimapCtx.fillText('N', centerPx, 11);
 }
 
-function renderOverviewMap(playerState, botsState, itemsState) {
+function renderOverviewMap(playerState, botsState, itemsState, compassTarget) {
   if (!overviewCtx || !overviewCanvas || !levelRef) return;
-  const floorIdx = playerState.floorIndex ?? 0;
+  const maxFloor = Math.max(0, levelRef.floors.length - 1);
+  const floorIdx = overviewFloorIdx !== null ? Math.min(maxFloor, Math.max(0, overviewFloorIdx)) : (playerState.floorIndex ?? 0);
   const floor = levelRef.floors[floorIdx];
   if (!floor) return;
 
@@ -391,22 +512,95 @@ function renderOverviewMap(playerState, botsState, itemsState) {
   }
 
   const toOverview = (gx, gz) => ({ x: gx * cellPx, y: gz * cellPx });
-  drawRadarEntities(overviewCtx, toOverview, 0, 0, floor, floorIdx, playerState, botsState, itemsState, cellPx);
+  drawRadarEntities(overviewCtx, toOverview, 0, 0, floor, floorIdx, playerState, botsState, itemsState, cellPx, compassTarget);
 
-  const cs = WORLD_METRICS.cellSize;
-  const px = (playerState.x / cs) * cellPx;
-  const py = (playerState.z / cs) * cellPx;
-  const fov = getBalanceValue('PLAYER_CONFIG.fov', PLAYER_CONFIG.fov);
-  drawPlayerMarker(overviewCtx, px, py, playerState.yaw, Math.max(6, cellPx * 1.1), fov, cellPx);
+  if (floorIdx === (playerState.floorIndex ?? 0)) {
+    const cs = WORLD_METRICS.cellSize;
+    const px = (playerState.x / cs) * cellPx;
+    const py = (playerState.z / cs) * cellPx;
+    const fov = getBalanceValue('PLAYER_CONFIG.fov', PLAYER_CONFIG.fov);
+    drawPlayerMarker(overviewCtx, px, py, playerState.yaw, Math.max(6, cellPx * 1.1), fov, cellPx);
+  }
+
+  if (overviewFloorLabelEl) overviewFloorLabelEl.textContent = palette.label;
+  if (overviewExploredEl) overviewExploredEl.textContent = `${Math.round(getExploredRatio(floorIdx) * 100)}%`;
+}
+
+function rebuildFloorTabsIfNeeded() {
+  const count = levelRef?.floors?.length ?? 1;
+  if (count === renderedFloorCount) return;
+  renderedFloorCount = count;
+
+  if (floorTabsEl) {
+    floorTabsEl.innerHTML = '';
+    for (let i = 0; i < count; i++) {
+      const pal = FLOOR_COLORS[Math.min(i, FLOOR_COLORS.length - 1)];
+      const sp = document.createElement('span');
+      sp.className = 'floor-tab';
+      sp.dataset.floorIdx = String(i);
+      sp.textContent = pal.label;
+      sp.style.backgroundColor = pal.floorHex;
+      sp.style.borderColor = pal.accentHex;
+      sp.title = `Etage ${i + 1}: ${pal.name}`;
+      if (i === 0) sp.id = 'floor-tab';
+      floorTabsEl.appendChild(sp);
+    }
+    floorTabEl = floorTabsEl.querySelector('.floor-tab');
+  }
+
+  if (overviewFloorTabsEl) {
+    overviewFloorTabsEl.innerHTML = '';
+    if (count > 1) {
+      for (let i = 0; i < count; i++) {
+        const pal = FLOOR_COLORS[Math.min(i, FLOOR_COLORS.length - 1)];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'overview-floor-btn';
+        btn.dataset.floorIdx = String(i);
+        btn.textContent = pal.label;
+        btn.style.backgroundColor = pal.floorHex;
+        btn.style.borderColor = pal.accentHex;
+        btn.title = `Etage ${i + 1}: ${pal.name}`;
+        btn.addEventListener('click', () => {
+          overviewFloorIdx = i;
+          syncFloorTab(activeFloor);
+          if (lastRenderCtx) {
+            renderOverviewMap(lastRenderCtx.playerState, lastRenderCtx.botsState, lastRenderCtx.itemsState, lastRenderCtx.compassTarget);
+          }
+        });
+        overviewFloorTabsEl.appendChild(btn);
+      }
+    }
+  }
 }
 
 function syncFloorTab(floorIdx) {
-  if (!floorTabEl) return;
-  const palette = FLOOR_COLORS[Math.min(floorIdx, FLOOR_COLORS.length - 1)];
-  floorTabEl.textContent = palette.label;
-  floorTabEl.style.backgroundColor = palette.floorHex;
-  floorTabEl.style.borderColor = palette.accentHex;
-  floorTabEl.title = `Etage ${floorIdx + 1}: ${palette.name}`;
+  rebuildFloorTabsIfNeeded();
+  const count = levelRef?.floors?.length ?? 1;
+  const shownOverviewIdx = overviewFloorIdx !== null ? Math.min(count - 1, overviewFloorIdx) : floorIdx;
+
+  if (floorTabsEl) {
+    const nodes = floorTabsEl.querySelectorAll('.floor-tab');
+    nodes.forEach((node) => {
+      const idx = Number(node.dataset.floorIdx);
+      const isAct = idx === floorIdx;
+      node.classList.toggle('is-active', isAct);
+      node.classList.toggle('is-dim', !isAct && count > 1);
+    });
+  } else if (floorTabEl) {
+    const palette = FLOOR_COLORS[Math.min(floorIdx, FLOOR_COLORS.length - 1)];
+    floorTabEl.textContent = palette.label;
+    floorTabEl.style.backgroundColor = palette.floorHex;
+    floorTabEl.style.borderColor = palette.accentHex;
+    floorTabEl.title = `Etage ${floorIdx + 1}: ${palette.name}`;
+  }
+
+  if (overviewFloorTabsEl) {
+    const btns = overviewFloorTabsEl.querySelectorAll('.overview-floor-btn');
+    btns.forEach((btn) => {
+      btn.classList.toggle('is-active', Number(btn.dataset.floorIdx) === shownOverviewIdx);
+    });
+  }
 }
 
 export function init(elements = {}, levelData = null) {
@@ -414,6 +608,10 @@ export function init(elements = {}, levelData = null) {
   overviewCanvas = elements.overviewCanvas || null;
   overviewModal = elements.overviewModal || null;
   floorTabEl = elements.floorTabEl || null;
+  floorTabsEl = elements.floorTabsEl || (typeof document !== 'undefined' ? document.getElementById('floor-tabs') : null);
+  overviewFloorTabsEl = elements.overviewFloorTabsEl || (typeof document !== 'undefined' ? document.getElementById('overview-floor-tabs') : null);
+  overviewFloorLabelEl = typeof document !== 'undefined' ? document.getElementById('overview-floor-label') : null;
+  overviewExploredEl = typeof document !== 'undefined' ? document.getElementById('overview-explored') : null;
 
   if (minimapCanvas) {
     const sz = MINIMAP_CONFIG.sizePx;
@@ -426,19 +624,27 @@ export function init(elements = {}, levelData = null) {
   }
 
   levelRef = levelData;
+  renderedFloorCount = 0;
   activeFloor = levelData?.spawn?.floorIndex ?? 0;
+  overviewFloorIdx = null;
   syncFloorTab(activeFloor);
   toggleOverview(false);
 }
 
 export function setLevel(levelData) {
   levelRef = levelData;
+  renderedFloorCount = 0;
   activeFloor = levelData?.spawn?.floorIndex ?? 0;
+  overviewFloorIdx = null;
   syncFloorTab(activeFloor);
 }
 
 export function toggleOverview(force) {
-  overviewOpen = typeof force === 'boolean' ? force : !overviewOpen;
+  const next = typeof force === 'boolean' ? force : !overviewOpen;
+  if (next !== overviewOpen) {
+    overviewFloorIdx = next ? activeFloor : null;
+  }
+  overviewOpen = next;
   if (overviewModal) {
     overviewModal.classList.toggle('is-open', overviewOpen);
     overviewModal.setAttribute('aria-hidden', String(!overviewOpen));
@@ -459,12 +665,13 @@ export function getExploredRatio(floorIdx = activeFloor) {
 export function update(_dt, ctx = {}) {
   const playerState = ctx.playerState;
   if (!levelRef || !playerState) return;
+  lastRenderCtx = ctx;
   activeFloor = playerState.floorIndex ?? 0;
   syncFloorTab(activeFloor);
   revealFogOfWar(levelRef, playerState.x, playerState.z, activeFloor);
-  renderCornerMinimap(playerState, ctx.botsState, ctx.itemsState);
+  renderCornerMinimap(playerState, ctx.botsState, ctx.itemsState, ctx.compassTarget);
   if (overviewOpen) {
-    renderOverviewMap(playerState, ctx.botsState, ctx.itemsState);
+    renderOverviewMap(playerState, ctx.botsState, ctx.itemsState, ctx.compassTarget);
   }
 }
 

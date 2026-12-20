@@ -46,8 +46,9 @@ body {
   pointer-events: none;
   z-index: 15;
   opacity: 0;
-  background: radial-gradient(circle at center, transparent 48%, rgba(255, 42, 62, 0.65) 100%);
-  transition: opacity 60ms linear;
+  background: radial-gradient(circle at center, rgba(255, 22, 38, 0.24) 22%, rgba(255, 18, 36, 0.88) 100%);
+  box-shadow: inset 0 0 95px rgba(255, 18, 36, 0.92), inset 0 0 28px rgba(255, 65, 65, 0.85);
+  transition: opacity 30ms ease-out;
 }
 
 #crosshair {
@@ -380,16 +381,60 @@ body {
   gap: 8px;
 }
 
+.floor-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .floor-tab {
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 4px;
   color: #f4f8fc;
   background: #4f6272;
   border: 1px solid #7fa4c4;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+  cursor: default;
+}
+
+.floor-tab.is-dim {
+  opacity: 0.42;
+}
+
+.floor-tab.is-active {
+  opacity: 1;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 0 8px rgba(82, 229, 255, 0.45);
+}
+
+.overview-floor-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.overview-floor-btn {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 4px;
+  color: #f4f8fc;
+  border: 1px solid #7fa4c4;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.overview-floor-btn:hover {
+  opacity: 0.9;
+}
+
+.overview-floor-btn.is-active {
+  opacity: 1;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 10px rgba(82, 229, 255, 0.45);
 }
 
 .minimap-label {
@@ -637,6 +682,9 @@ kbd {
 .swatch.basalt { background: #363b47; }
 .swatch.half { background: #d9a441; }
 .swatch.crate { background: #9c6e3b; }
+.swatch.ladder { background: #ffd147; }
+.swatch.hole { background: #ff6a2b; }
+.swatch.switch { background: #38f29c; }
 
 /* =========================================================
    Phase 3 Additions: Mission HUD, Core Ring, Compass, Modals
@@ -647,23 +695,23 @@ kbd {
   pointer-events: none;
   z-index: 15;
   opacity: 0;
-  transition: opacity 60ms linear;
+  transition: opacity 30ms ease-out;
 }
 .hit-edge.left {
-  top: 0; bottom: 0; left: 0; width: 120px;
-  background: linear-gradient(to right, rgba(255, 36, 58, 0.72), transparent);
+  top: 0; bottom: 0; left: 0; width: 170px;
+  background: linear-gradient(to right, rgba(255, 18, 38, 0.96), transparent);
 }
 .hit-edge.right {
-  top: 0; bottom: 0; right: 0; width: 120px;
-  background: linear-gradient(to left, rgba(255, 36, 58, 0.72), transparent);
+  top: 0; bottom: 0; right: 0; width: 170px;
+  background: linear-gradient(to left, rgba(255, 18, 38, 0.96), transparent);
 }
 .hit-edge.top {
-  left: 0; right: 0; top: 0; height: 100px;
-  background: linear-gradient(to bottom, rgba(255, 36, 58, 0.68), transparent);
+  left: 0; right: 0; top: 0; height: 145px;
+  background: linear-gradient(to bottom, rgba(255, 18, 38, 0.96), transparent);
 }
 .hit-edge.bottom {
-  left: 0; right: 0; bottom: 0; height: 100px;
-  background: linear-gradient(to top, rgba(255, 36, 58, 0.68), transparent);
+  left: 0; right: 0; bottom: 0; height: 145px;
+  background: linear-gradient(to top, rgba(255, 18, 38, 0.96), transparent);
 }
 
 #low-hp-pulse {

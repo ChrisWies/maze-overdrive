@@ -258,9 +258,16 @@ export function updateTelemetry({ levelData, playerState, renderStats, exploredR
   if (el.statChunks) el.statChunks.textContent = `${renderStats?.visibleChunks ?? 0}/${renderStats?.totalChunks ?? 0}`;
   if (el.statSeed) el.statSeed.textContent = levelData.seed;
   if (el.statSize && floor) el.statSize.textContent = `${floor.w}×${floor.h}`;
-  if (el.statFloor) el.statFloor.textContent = floorLabel;
+  const floorCount = levelData.floors?.length ?? 1;
+  if (el.statFloor) el.statFloor.textContent = floorCount > 1 ? `${floorLabel}/${floorCount}` : floorLabel;
   if (el.statPos) el.statPos.textContent = `${grid.gx}, ${grid.gz}`;
-  if (el.statStance) el.statStance.textContent = playerState.dead ? 'TOT' : (!playerState.grounded ? 'SPRUNG' : (playerState.crouched ? 'GEDUCKT' : 'STEHEND'));
+  if (el.statStance) {
+    el.statStance.textContent = playerState.dead
+      ? 'TOT'
+      : playerState.onLadder
+        ? 'KLETTERT'
+        : (!playerState.grounded ? 'SPRUNG' : (playerState.crouched ? 'GEDUCKT' : 'STEHEND'));
+  }
   if (el.statExplored) el.statExplored.textContent = exploredPct;
   if (el.statBots) el.statBots.textContent = String(botsState?.aliveCount ?? 0);
   if (el.statSpawners) el.statSpawners.textContent = String(botsState?.spawnersAliveCount ?? 0);
@@ -268,9 +275,12 @@ export function updateTelemetry({ levelData, playerState, renderStats, exploredR
   if (el.statRetries) el.statRetries.textContent = `${retriesLeft ?? 3}/3`;
   if (el.btnRetryPause) el.btnRetryPause.textContent = `Level aufgeben & neu starten (${retriesLeft ?? 3}/3)`;
 
-  if (el.overviewFloorLabel) el.overviewFloorLabel.textContent = floorLabel;
+  const overviewOpen = typeof document !== 'undefined' && document.getElementById('overview-modal')?.classList.contains('is-open');
+  if (!overviewOpen) {
+    if (el.overviewFloorLabel) el.overviewFloorLabel.textContent = floorLabel;
+    if (el.overviewExplored) el.overviewExplored.textContent = exploredPct;
+  }
   if (el.overviewSeed) el.overviewSeed.textContent = levelData.seed;
-  if (el.overviewExplored) el.overviewExplored.textContent = exploredPct;
 }
 
 export function update(dt, ctx = {}) {
@@ -304,16 +314,19 @@ export function update(dt, ctx = {}) {
     if (el.statShield) el.statShield.textContent = `${Math.round(p.shield ?? 0)} / ${Math.round(maxShield)}`;
     if (el.shieldBarFill) el.shieldBarFill.style.width = `${shPct}%`;
 
-    // Hit vignette + directional edges
-    const hitDur = WEAPONS_CONFIG.hitFlashDuration || 0.35;
-    const hitAlpha = p.lastHitTimer > 0 ? Math.min(1, (p.lastHitTimer / hitDur) * 0.85) : 0;
-    if (el.hitVignette) el.hitVignette.style.opacity = String(hitAlpha * (p.lastHitAngle === null ? 1 : 0.45));
+    // Stronger punchy red hit vignette + directional edges
+    const hitDur = WEAPONS_CONFIG.hitFlashDuration || 0.52;
+    const norm = p.lastHitTimer > 0 ? Math.max(0, Math.min(1, p.lastHitTimer / hitDur)) : 0;
+    const punch = norm > 0 ? Math.pow(norm, 0.55) * (p.lastHitStrength ?? 1.0) : 0;
+    if (el.hitVignette) {
+      el.hitVignette.style.opacity = String(Math.min(1, punch * (p.lastHitAngle === null ? 1.0 : 0.86)));
+    }
 
     const ang = p.lastHitAngle;
     const setEdge = (node, weight) => {
-      if (node) node.style.opacity = String(hitAlpha * Math.max(0, Math.min(1, weight)));
+      if (node) node.style.opacity = String(Math.min(1, punch * Math.max(0, weight) * 1.15));
     };
-    if (ang !== null && hitAlpha > 0) {
+    if (ang !== null && punch > 0) {
       setEdge(el.hitTop, Math.cos(ang));
       setEdge(el.hitBottom, -Math.cos(ang));
       setEdge(el.hitRight, Math.sin(ang));
@@ -372,7 +385,19 @@ export function update(dt, ctx = {}) {
     }
 
     if (el.targetInfo) {
-      if (target && target.dist <= 36 && !paused && !overviewOpen) {
+      const nearSw = ctx.nearbySwitch?.stair;
+      if (target && target.kind === 'switch' && target.dist <= 36 && !paused && !overviewOpen) {
+        el.targetInfo.classList.remove('is-concrete', 'is-danger', 'is-crate', 'is-bot');
+        const label = `E${(target.fromFloor ?? 0) + 1}→E${(target.toFloor ?? 1) + 1}`;
+        el.targetInfo.textContent = target.active
+          ? `Treppe aktiv (${label})`
+          : `[E] / Schuss: Schalter-Podest (${label})`;
+        el.targetInfo.classList.add('is-concrete', 'is-visible');
+      } else if (nearSw && !nearSw.active && !paused && !overviewOpen) {
+        el.targetInfo.classList.remove('is-concrete', 'is-danger', 'is-crate', 'is-bot');
+        el.targetInfo.textContent = `[E] Schalter-Podest (E${(nearSw.fromFloor ?? 0) + 1}→E${(nearSw.toFloor ?? 1) + 1})`;
+        el.targetInfo.classList.add('is-concrete', 'is-visible');
+      } else if (target && target.dist <= 36 && !paused && !overviewOpen) {
         let text = '';
         el.targetInfo.classList.remove('is-concrete', 'is-danger', 'is-crate', 'is-bot');
         if (target.kind === 'bot') {
@@ -422,15 +447,25 @@ export function update(dt, ctx = {}) {
     }
   }
 
-  // 3D Compass Arrow toward next core / exit
+  // 3D BFS Path-Compass Arrow toward next core / exit
   if (compass && el.compassArrow) {
     const deg = (compass.relAngle * 180) / Math.PI;
     el.compassArrow.style.transform = `rotate(${deg.toFixed(1)}deg)`;
     el.compassArrow.classList.toggle('is-exit', compass.kind === 'exit');
-    if (el.compassLabel) el.compassLabel.textContent = compass.kind === 'exit' ? 'AUSGANG' : 'KERN';
+    const pFloor = p?.floorIndex ?? 0;
+    const tFloor = compass.floorIndex ?? 0;
+    const baseLabel = compass.kind === 'exit' ? 'AUSGANG' : 'KERN';
+    if (el.compassLabel) {
+      el.compassLabel.textContent = tFloor !== pFloor ? `${baseLabel} · E${tFloor + 1}` : baseLabel;
+    }
     if (el.compassDist) el.compassDist.textContent = `${Math.round(compass.dist)} m`;
     if (el.compassHeight) {
-      el.compassHeight.textContent = compass.verticalDir === 'up' ? '▲' : compass.verticalDir === 'down' ? '▼' : '•';
+      if (compass.nextTransition) {
+        const arrow = compass.nextTransition.dir === 'up' ? '▲' : '▼';
+        el.compassHeight.textContent = `${arrow} E${(compass.nextTransition.toFloor ?? tFloor) + 1}`;
+      } else {
+        el.compassHeight.textContent = compass.verticalDir === 'up' ? '▲' : compass.verticalDir === 'down' ? '▼' : '•';
+      }
     }
   }
 }

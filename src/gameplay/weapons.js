@@ -9,6 +9,7 @@ import {
   WORLD_METRICS,
   FULL_WALL_TILES,
   WEAPONS_CONFIG,
+  VERTICAL_CONFIG,
   UNBREAKABLE_HP_SENTINEL,
   getBalanceValue,
 } from '../config/balanceConfig.js';
@@ -19,7 +20,7 @@ import {
   getUnlockedWeapons,
   getWeaponStat,
 } from '../config/weaponsRegistry.js';
-import { damageCell, getCellHp } from '../world/mazeGenerator.js';
+import { damageCell, getCellHp, activateSwitchStair } from '../world/mazeGenerator.js';
 
 let levelRef = null;
 let rngFn = Math.random;
@@ -473,10 +474,56 @@ function createEmptyEvents() {
     crateBroken: [],
     botHits: [],
     spawnerHits: [],
+    switchesActivated: [],
     shotsFired: [],
     notices: [],
     fired: false,
   };
+}
+
+function findSwitchPedestalHit(a, b, floorIndex, levelData) {
+  const list = levelData?.switchStairs;
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const r = getBalanceValue('VERTICAL_CONFIG.switchPedestalRadius', VERTICAL_CONFIG.switchPedestalRadius ?? 0.45);
+  const h = getBalanceValue('VERTICAL_CONFIG.switchPedestalHeight', VERTICAL_CONFIG.switchPedestalHeight ?? 1.25);
+  let best = null;
+  let bestT = Infinity;
+  for (const sw of list) {
+    for (const ped of [sw.pedestal, sw.topPedestal]) {
+      if (!ped || ped.floorIndex !== floorIndex) continue;
+      const res = intersectSegmentCylinder(a, b, {
+        x: ped.x,
+        y: ped.y,
+        z: ped.z,
+        radius: Math.max(0.45, r),
+        height: Math.max(1.25, h),
+      });
+      if (res && res.t < bestT) {
+        bestT = res.t;
+        best = { kind: 'switch', id: sw.id, stair: sw, pedestal: ped, t: res.t, point: res.point };
+      }
+    }
+  }
+  return best;
+}
+
+function applySwitchPedestalHit(swHit, ctx, events) {
+  const sw = swHit.stair;
+  if (!sw) return null;
+  if (sw.active) return { activated: false, stair: sw };
+  const res = typeof ctx.onSwitchActivate === 'function'
+    ? ctx.onSwitchActivate(sw.id)
+    : activateSwitchStair(sw.id, ctx.levelData || levelRef);
+  if (res?.activated) {
+    events.switchesActivated.push({
+      id: sw.id,
+      fromFloor: sw.fromFloor,
+      toFloor: sw.toFloor,
+      point: swHit.point,
+    });
+    events.notices.push(`Schalter-Podest aktiviert! Treppe (E${sw.fromFloor + 1}→E${sw.toFloor + 1}) eingerastet!`);
+  }
+  return res;
 }
 
 function findClosestEntityHit(a, b, floorIndex, bots = [], spawners = []) {
@@ -626,6 +673,11 @@ function executeShot(weaponDef, ctx, events) {
     const range = getWeaponStat(weaponDef.id, 'range') ?? WEAPONS_CONFIG.meleeRange;
     const hit = castVoxelRay(levelData, aimRay.origin, aimRay.dir, range, floorIndex);
     const entHit = findClosestEntityHit(aimRay.origin, hit.point, floorIndex, ctx.bots, ctx.spawners);
+    const swHit = findSwitchPedestalHit(aimRay.origin, hit.point, floorIndex, levelData);
+    if (swHit && (!entHit || swHit.t < entHit.t)) {
+      applySwitchPedestalHit(swHit, { ...ctx, levelData }, events);
+      return true;
+    }
     if (entHit) {
       const dmg = getWeaponStat(weaponDef.id, 'dmg') ?? weaponDef.dmg;
       applyEntityHit(entHit, dmg, weaponDef, aimRay.dir, ctx, events, true);
@@ -705,6 +757,27 @@ function updateTargetAndPreview(levelData, aimRay, playerState, bots = [], spawn
   const maxDist = getBalanceValue('WEAPONS_CONFIG.previewMaxDist', WEAPONS_CONFIG.previewMaxDist);
   const hit = castVoxelRay(levelData, aimRay.origin, aimRay.dir, maxDist, floorIndex);
   const entHit = findClosestEntityHit(aimRay.origin, hit.point, floorIndex, bots, spawners);
+  const swHit = findSwitchPedestalHit(aimRay.origin, hit.point, floorIndex, levelData);
+
+  if (swHit && (!entHit || swHit.t < entHit.t)) {
+    const dist = Math.hypot(
+      swHit.point.x - aimRay.origin.x,
+      swHit.point.y - aimRay.origin.y,
+      swHit.point.z - aimRay.origin.z,
+    );
+    state.targetInfo = {
+      kind: 'switch',
+      id: swHit.id,
+      active: Boolean(swHit.stair.active),
+      fromFloor: swHit.stair.fromFloor,
+      toFloor: swHit.stair.toFloor,
+      dist,
+      isConcrete: false,
+      isCrate: false,
+    };
+    state.ricochetPreview = null;
+    return;
+  }
 
   if (entHit) {
     const dist = Math.hypot(
@@ -899,14 +972,16 @@ export function update(dt, ctx = {}) {
       const floorIndex = ctx.playerState?.floorIndex ?? 0;
       const hit = castVoxelRay(levelData, ctx.aimRay.origin, ctx.aimRay.dir, range, floorIndex);
       const entHit = findClosestEntityHit(ctx.aimRay.origin, hit.point, floorIndex, ctx.bots, ctx.spawners);
-      const beamEnd = entHit ? entHit.point : hit.point;
+      const swHit = findSwitchPedestalHit(ctx.aimRay.origin, hit.point, floorIndex, levelData);
+      const beamHitsSwitch = Boolean(swHit && (!entHit || swHit.t < entHit.t));
+      const beamEnd = beamHitsSwitch ? swHit.point : (entHit ? entHit.point : hit.point);
 
       state.laserBeam = {
         start: { ...ctx.aimRay.origin },
         end: { ...beamEnd },
-        normal: entHit ? null : (hit.normal || null),
+        normal: (beamHitsSwitch || entHit) ? null : (hit.normal || null),
         color: activeDef.tracerColor,
-        hit: Boolean(entHit || hit.hit),
+        hit: Boolean(beamHitsSwitch || entHit || hit.hit),
       };
       state.recoil = 0.25;
       events.fired = true;
@@ -917,7 +992,9 @@ export function update(dt, ctx = {}) {
         state.laserTickTimer -= tickInterval;
         state.stats.shots += 1;
         events.shotsFired.push({ weaponId: activeDef.id, point: ctx.aimRay.origin });
-        if (entHit) {
+        if (beamHitsSwitch) {
+          applySwitchPedestalHit(swHit, { ...ctx, levelData }, events);
+        } else if (entHit) {
           const tickEntDmg = (getWeaponStat(activeDef.id, 'dmg') ?? activeDef.dmg) * tickInterval;
           applyEntityHit(entHit, tickEntDmg, activeDef, ctx.aimRay.dir, ctx, events, false);
         } else if (hit.hit && hit.kind === 'cell') {
@@ -945,7 +1022,7 @@ export function update(dt, ctx = {}) {
     state.laserBeam = null;
   }
 
-  // Advance active projectiles with sub-step concrete ricochet + entity hit + self-hit check
+  // Advance active projectiles with sub-step concrete ricochet + switch + entity hit + self-hit check
   const eps = getBalanceValue('WEAPONS_CONFIG.ricochetEpsilon', WEAPONS_CONFIG.ricochetEpsilon);
   const playerCyl = makePlayerCyl(ctx.playerState);
   const surviving = [];
@@ -962,13 +1039,14 @@ export function update(dt, ctx = {}) {
       const hit = castVoxelRay(levelData, proj.pos, proj.dir, remDist, proj.floorIndex);
       const segEnd = hit.point;
 
-      // Check closest hit against bots/spawners BEFORE wall end (works on bounce 0 AND ricochet bounces 1-3!)
+      // Check closest hit against bots/spawners/switch pedestals BEFORE wall end (works on bounce 0 AND ricochet bounces 1-3!)
       const entHit = findClosestEntityHit(proj.pos, segEnd, proj.floorIndex, ctx.bots, ctx.spawners);
+      const swHit = findSwitchPedestalHit(proj.pos, segEnd, proj.floorIndex, levelData);
       const selfHit = proj.bounceCount >= 1 && playerCyl
         ? intersectSegmentCylinder(proj.pos, segEnd, playerCyl)
         : null;
 
-      if (selfHit && (!entHit || selfHit.t <= entHit.t)) {
+      if (selfHit && (!entHit || selfHit.t <= entHit.t) && (!swHit || selfHit.t <= swHit.t)) {
         state.stats.selfHits += 1;
         events.selfHits.push({
           weaponId: proj.weaponId,
@@ -983,6 +1061,19 @@ export function update(dt, ctx = {}) {
             point: selfHit.point,
           });
         }
+        alive = false;
+        break;
+      }
+
+      if (swHit && (!entHit || swHit.t <= entHit.t)) {
+        applySwitchPedestalHit(swHit, { ...ctx, levelData }, events);
+        events.wallHits.push({
+          floorIdx: proj.floorIndex,
+          tileType: TILE.EMPTY,
+          point: swHit.point,
+          normal: { x: 0, y: 1, z: 0 },
+          color: proj.color,
+        });
         alive = false;
         break;
       }

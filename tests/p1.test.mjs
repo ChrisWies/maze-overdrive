@@ -118,9 +118,10 @@ test('mazeGenerator builds valid 20x20 (+5/level) layout with perimeter, materia
     assert.ok((counts.get(TILE.BASALT) || 0) >= 1, `${seed}: basalt present`);
     assert.ok((counts.get(TILE.HALF) || 0) >= 4, `${seed}: half-cover present`);
 
-    // 8 distinct core candidates + exit portal
+    // 8 distinct core candidates + exit portal (on top floor in multi-floor levels)
     assert.equal(data.candidateCoreSpawns.length, 8, `${seed}: must provide 8 core spawns`);
-    assert.ok(data.exit && floor.cells[data.exit.gz * floor.w + data.exit.gx] === TILE.EMPTY, `${seed}: exit must be on EMPTY tile`);
+    const exitFloor = data.floors[data.exit.floorIndex ?? 0];
+    assert.ok(data.exit && exitFloor.cells[data.exit.gz * exitFloor.w + data.exit.gx] === TILE.EMPTY, `${seed}: exit must be on EMPTY tile`);
 
     // 100% BFS reachability from spawn
     const bfs = countReachableEmpty(floor, data.spawn.gx, data.spawn.gz);

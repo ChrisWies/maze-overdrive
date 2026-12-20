@@ -17,7 +17,7 @@ import {
   getGlobalSpeedScale,
   gridToWorldCenter,
 } from '../config/balanceConfig.js';
-import { mulberry32, hashSeed } from '../world/mazeGenerator.js';
+import { mulberry32, hashSeed, isHoleCell } from '../world/mazeGenerator.js';
 import { castVoxelRay, intersectSegmentCylinder } from './weapons.js';
 
 let levelRef = null;
@@ -66,9 +66,11 @@ function getCellAt(floor, gx, gz) {
   return floor.cells[gz * floor.w + gx];
 }
 
-function isPassableForBot(floor, gx, gz) {
+function isPassableForBot(floor, gx, gz, levelData = levelRef) {
   const t = getCellAt(floor, gx, gz);
-  return t === TILE.EMPTY || t === TILE.HALF;
+  if (t !== TILE.EMPTY && t !== TILE.HALF) return false;
+  if (levelData && isHoleCell(floor.index ?? 0, gx, gz, levelData)) return false;
+  return true;
 }
 
 function buildEmptyEvents() {
@@ -245,21 +247,42 @@ function makeSpawnerEntity(gx, gz, floorIndex, difficulty, level) {
   };
 }
 
-function pickOpenCell(floor, spawn, minDistCells, avoidCells, rng, levelData = null, botType = null) {
-  const spawnAsPlayer = spawn
+function isVerticalLinkCell(levelData, floorIndex, gx, gz) {
+  if (!levelData) return false;
+  for (const l of levelData.ladders || []) {
+    if ((l.fromFloor === floorIndex || l.toFloor === floorIndex) && l.gx === gx && l.gz === gz) return true;
+  }
+  for (const h of levelData.holes || []) {
+    if ((h.fromFloor === floorIndex || h.toFloor === floorIndex) && h.gx === gx && h.gz === gz) return true;
+  }
+  for (const sw of levelData.switchStairs || []) {
+    if (sw.fromFloor === floorIndex || sw.toFloor === floorIndex) {
+      for (const c of sw.cells || []) {
+        if (c.gx === gx && c.gz === gz) return true;
+      }
+      if (sw.landingCell && sw.landingCell.gx === gx && sw.landingCell.gz === gz) return true;
+    }
+    if (sw.pedestal && sw.pedestal.floorIndex === floorIndex && sw.pedestal.gx === gx && sw.pedestal.gz === gz) return true;
+    if (sw.topPedestal && sw.topPedestal.floorIndex === floorIndex && sw.topPedestal.gx === gx && sw.topPedestal.gz === gz) return true;
+  }
+  return false;
+}
+
+function pickOpenCell(floor, floorIndex, spawn, minDistCells, avoidCells, rng, levelData = null, botType = null) {
+  const spawnAsPlayer = spawn && (spawn.floorIndex ?? 0) === floorIndex
     ? {
         x: spawn.x ?? (spawn.gx + 0.5) * WORLD_METRICS.cellSize,
         y: spawn.y ?? 0,
         z: spawn.z ?? (spawn.gz + 0.5) * WORLD_METRICS.cellSize,
         eyeHeight: PLAYER_CONFIG.standEyeHeight,
-        floorIndex: spawn.floorIndex ?? 0,
+        floorIndex,
       }
     : null;
   const botHeight = (botType && BOT_STATS[botType]?.height) || 1.85;
   const botSight = (botType && BOT_STATS[botType]?.sightRange) || 28;
-  const thresholds = [minDistCells, 6, 4, 2, 0];
+  const thresholds = floorIndex === 0 ? [minDistCells, 6, 4, 2, 0] : [minDistCells, 4, 2, 0];
 
-  // Pass 1: enforce no direct LOS to player spawn; Pass 2: fallback if a map has none
+  // Pass 1: enforce no direct LOS to player spawn (on floor 0); Pass 2: fallback if a map has none
   for (const requireNoLos of [true, false]) {
     for (const minD of thresholds) {
       const minDSq = minD * minD;
@@ -267,10 +290,14 @@ function pickOpenCell(floor, spawn, minDistCells, avoidCells, rng, levelData = n
       for (let gz = 1; gz < floor.h - 1; gz++) {
         for (let gx = 1; gx < floor.w - 1; gx++) {
           if (floor.cells[gz * floor.w + gx] !== TILE.EMPTY) continue;
-          const dSpawnSq = (gx - spawn.gx) ** 2 + (gz - spawn.gz) ** 2;
-          if (dSpawnSq < minDSq) continue;
+          if (isVerticalLinkCell(levelData, floorIndex, gx, gz)) continue;
+          if (floorIndex === 0) {
+            const dSpawnSq = (gx - spawn.gx) ** 2 + (gz - spawn.gz) ** 2;
+            if (dSpawnSq < minDSq) continue;
+          }
           let tooClose = false;
           for (const a of avoidCells) {
+            if (a.floorIndex !== undefined && a.floorIndex !== floorIndex) continue;
             if ((gx - a.gx) ** 2 + (gz - a.gz) ** 2 < 4) {
               tooClose = true;
               break;
@@ -278,19 +305,19 @@ function pickOpenCell(floor, spawn, minDistCells, avoidCells, rng, levelData = n
           }
           if (tooClose) continue;
           if (requireNoLos && levelData && botType && spawnAsPlayer) {
-            const wp = gridToWorldCenter(gx, gz, 0);
+            const wp = gridToWorldCenter(gx, gz, floorIndex);
             const probe = {
               x: wp.x,
               y: wp.y,
               z: wp.z,
               height: botHeight,
               sightRange: botSight,
-              floorIndex: 0,
+              floorIndex,
               alive: true,
             };
             if (hasBotLineOfSight(levelData, probe, spawnAsPlayer)) continue;
           }
-          candidates.push({ gx, gz });
+          candidates.push({ gx, gz, floorIndex });
         }
       }
       if (candidates.length > 0) {
@@ -298,7 +325,7 @@ function pickOpenCell(floor, spawn, minDistCells, avoidCells, rng, levelData = n
       }
     }
   }
-  return { gx: Math.max(1, spawn.gx + 2), gz: spawn.gz };
+  return { gx: Math.max(1, spawn.gx + 2), gz: spawn.gz, floorIndex };
 }
 
 export function init(levelData, opts = {}) {
@@ -306,7 +333,9 @@ export function init(levelData, opts = {}) {
   state = createDefaultState();
   if (!levelData || !levelData.floors?.[0]) return getState();
 
-  const floor = levelData.floors[0];
+  const floors = levelData.floors;
+  const floorCount = floors.length;
+  const floor0 = floors[0];
   const seedInt = (levelData.seedHash ?? hashSeed(levelData.seed || 'W01-L001')) ^ 0xb0751234;
   rngFn = typeof opts.rng === 'function' ? opts.rng : mulberry32(seedInt >>> 0);
 
@@ -323,9 +352,9 @@ export function init(levelData, opts = {}) {
   const level = levelData.level ?? 1;
   const difficulty = levelData.difficulty ?? 'medium';
   const strictUnlock = opts.strictUnlockSchedule === true;
-  const spawn = levelData.spawn || { gx: 1, gz: 1 };
-  const baseMinDist = Math.max(6, Math.floor(floor.w * 0.30));
-  const farMinDist = Math.max(7, Math.floor(floor.w * 0.38));
+  const spawn = levelData.spawn || { gx: 1, gz: 1, floorIndex: 0 };
+  const baseMinDist = Math.max(6, Math.floor(floor0.w * 0.30));
+  const farMinDist = Math.max(7, Math.floor(floor0.w * 0.38));
 
   // Build gentle deterministic roster scaling (L1: 3 Scouts + 1 Hunter, L2: +Spawner, L3+: +Elite)
   let scoutCount = 3 + Math.floor((level - 1) / 3);
@@ -340,11 +369,13 @@ export function init(levelData, opts = {}) {
   }
 
   const placed = [];
-  // Spawner terminals first (far from spawn)
+  // Spawner terminals (distributed across floors when multi-floor; top floor first after floor 0)
   for (let i = 0; i < spawnerCount; i++) {
-    const c = pickOpenCell(floor, spawn, farMinDist, placed, rngFn, levelData, null);
+    const sFi = floorCount === 1 ? 0 : Math.min(floorCount - 1, (i + 1) % floorCount);
+    const fl = floors[sFi];
+    const c = pickOpenCell(fl, sFi, spawn, sFi === 0 ? farMinDist : 2, placed, rngFn, levelData, null);
     placed.push(c);
-    state.spawners.push(makeSpawnerEntity(c.gx, c.gz, 0, difficulty, level));
+    state.spawners.push(makeSpawnerEntity(c.gx, c.gz, sFi, difficulty, level));
   }
 
   const botList = [];
@@ -352,12 +383,25 @@ export function init(levelData, opts = {}) {
   for (let i = 0; i < hunterCount; i++) botList.push('hunter');
   for (let i = 0; i < eliteCount; i++) botList.push('elite');
 
-  for (const type of botList) {
-    const minDist = type === 'elite' ? farMinDist : baseMinDist;
-    const c = pickOpenCell(floor, spawn, minDist, placed, rngFn, levelData, type);
+  for (let i = 0; i < botList.length; i++) {
+    const type = botList[i];
+    // Guarantee floor 0 gets at least 2 bots; distribute rest across E1..E3
+    let bFi = 0;
+    if (floorCount >= 2) {
+      if (i < 2) {
+        bFi = 0;
+      } else if (type === 'elite') {
+        bFi = floorCount - 1;
+      } else {
+        bFi = i % floorCount;
+      }
+    }
+    const fl = floors[bFi];
+    const minDist = bFi === 0 ? (type === 'elite' ? farMinDist : baseMinDist) : 2;
+    const c = pickOpenCell(fl, bFi, spawn, minDist, placed, rngFn, levelData, type);
     placed.push(c);
-    const wp = gridToWorldCenter(c.gx, c.gz, 0);
-    state.bots.push(makeBotEntity(type, wp.x, wp.y, wp.z, 0, level, difficulty));
+    const wp = gridToWorldCenter(c.gx, c.gz, bFi);
+    state.bots.push(makeBotEntity(type, wp.x, wp.y, wp.z, bFi, level, difficulty));
   }
 
   return getState();

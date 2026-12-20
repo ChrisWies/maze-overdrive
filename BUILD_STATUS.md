@@ -14,7 +14,7 @@ Dieses Dokument protokolliert den aktuellen Entwicklungs- und Teststatus pro Mod
 | **P2** | Datengetriebene Waffen, Wand-HP/Zerstörung & Querschläger | `weaponsRegistry.js`, `weapons.js`, `start.bat`, `scripts/start-dev.mjs` | `[x] Fertig` | `[x]` | `[x]` |
 | **P3** | 3 Bot-Typen, Spawner-Zentralen, Stereo-Audio & Core-Loop | `botManager.js`, `items.js`, `audio.js`, `ui.js`, `20×20 (+5/Level)` | `[x] Fertig` | `[x]` | `[x]` |
 | **P3.2** | Live Dev-Mode (`F2`), Cheats (`Strg+Alt+C`) & JSON-Export | `devMode.js`, `balanceConfig.js`, Live-Sync-Hooks | `[x] Fertig` | `[x]` | `[x]` |
-| **P4** | 3D-Etagen, Fallen, Magnete, Drohnen, Zeit-Items, Schulter-Slots | `mazeGenerator.js`, `items.js`, `playerController.js` | `[ ] Offen` | `[ ]` | `[ ]` |
+| **P4** | 3D-Etagen, Fallen, Magnete, Drohnen, Zeit-Items, Schulter-Slots | `mazeGenerator.js`, `worldRenderer.js`, `playerController.js`, `items.js`, `weapons.js`, `minimap.js`, `ui.js` | `[~] P4.1 Fertig (P4.2/P4.3 offen)` | `[x]` | `[x]` |
 | **P5** | IndexedDB Save/Resume, Statistik, 10 Welten & Hybrid-Editor | `saveManager.js`, `editor.js` (`devMode.js` in P3.2) | `[ ] Offen` | `[ ]` | `[ ]` |
 
 ---
@@ -118,3 +118,32 @@ Dieses Dokument protokolliert den aktuellen Entwicklungs- und Teststatus pro Mod
   - Numerisches MG-Munitionsfeld auf `300` gesetzt → Waffenleiste `#ammo-mg` sofort auf `300` aktualisiert.
   - `Werte als JSON kopieren` (`#btn-dev-export-json`) erzeugt gültiges JSON mit `"WEAPONS.mg.startAmmo": 300` und `effective`-Block (`BOT_STATS`, `WALL_HP`, `AUDIO_CONFIG`, `WEAPONS`, `PLAYER_CONFIG`, `CORE_LOOP_CONFIG`).
 - **Offen:** Basisparameter aus dem exportierten JSON übernehmen (sobald getestet), danach Start von **Phase 4**.
+
+### Phase 4.1 — 3D-Etagen (`E1–E3`), Leitern, Falllöcher, Schalter-Podeste, Pfad-Kompass & stärkerer roter Treffer-Flash
+- **Erledigt (neue/aktualisierte Dateien):**
+  - `src/config/balanceConfig.js` (`VERTICAL_CONFIG` inkl. Leiter-/Fallloch-/Schalter-/Treppen-Parametern, `getFloorCount()`, `MAZE_GEN_CONFIG`-Etagen-Parameter, `MINIMAP_CONFIG`-Farben für Leitern/Falllöcher/Schalter/Pfad-Kompass, `WEAPONS_CONFIG.hitFlashDuration: 0.52`)
+  - `src/world/mazeGenerator.js` (Multi-Floor-Generation `E1–E3` mit identischem Backing-Grid + `activeBounds`, Leitern, Falllöchern, Schalter-Treppen inkl. unterem/oberem Podest, BFS-Erreichbarkeit auf allen Etagen, Kernverteilung `[8]`/`[4,4]`/`[3,3,2]`, Ausgang auf oberster Etage, `getActiveStairSurfaceY()`, `activateSwitchStair()`, `findNearbySwitchStair()`, `isHoleCell()`, `hasFloorOpening()`, `hasCeilingOpening()`, `update(dt)`-Animation & Serialisierung)
+  - `src/world/worldRenderer.js` (`createCutoutPlaneGeometry()` für Boden-/Deckendurchbrüche, Culling auf Nachbaretagen innerhalb `24m`, vergrößerte `entitySolidPool`/`entityGlowPool` (`460`/`320`), 3D-Rendering für Leitern, Falllöcher, Schalter-Podeste, Luken und 6 animierte Treppenstufen)
+  - `src/gameplay/playerController.js` (Leiter-Klettern `E1 ↔ E2 ↔ E3` ohne Schaden mit `KLETTERT`-Status, Fallloch-Absturz mit `consumeFallEvent()`, Begehbarkeit aktiver 6-Stufen-Schaltertreppen hoch & runter, `KeyE`-Interaktion, stärkeres `applyDamage()` mit `lastHitStrength` & stärkerem Screen-Shake)
+  - `src/gameplay/items.js` (Multi-Floor-Spawns für Kerne/Dispenser/Pickups, `+10s`/Etagendifferenz im Flucht-Countdown, gecachter 3D-BFS-Pfad-Kompass `getCompassTarget()` inkl. `invalidateCompassCache()`)
+  - `src/gameplay/weapons.js` (Schalter-Podest-Treffererkennung vor Wänden für Keule, Laser, Projektile & Querschläger; `events.switchesActivated` & Zielvorschau `kind: 'switch'`)
+  - `src/gameplay/botManager.js` (Bots meiden Falllöcher & Spawn-Verteilung über `E1–E3` ab 2 Etagen; Level-1-Roster unverändert `3 Scouts + 1 Hunter`, `0` Elite/Zentrale)
+  - `src/audio/audio.js` (`0,45×`-Dämpfung über Etagen hinweg in `computeStereoParams()`, `playLadderStep()`, `playSwitchActivate()`, `playFallLand()`)
+  - `src/ui/minimap.js` (erkundete Cyan-Pfadkrümel, Leiter-/Fallloch-/Schalter-Symbole, farbcodierte `E1`–`E3`-Tabs in `#floor-tabs` & anklickbare `#overview-floor-tabs`-Umschalter mit eigenem `overviewFloorIdx`)
+  - `src/ui/ui.js`, `src/styles/main.css`, `index.html` (`E1/3`-Anzeige, `KLETTERT`-Status, stärkeres rotes Treffer-Vignette/Edge-Flash mit nichtlinearer Kurve, Schalter-Zielhinweis, Etagen-Übergangspfeil im Kompass, `P4.1`-Labels/Legende)
+  - `src/tools/devMode.js` (Regler für `VERTICAL_CONFIG.ladderClimbSpeed` & `VERTICAL_CONFIG.holeFallDamage`, Button `Level 3 (E1–E3)`)
+  - `src/main.js` (`handleInteractSwitch`, `handleSwitchActivateByShot`, `mazeGenerator.update(dt)`, `consumeFallEvent()`, `invalidateCompassCache()` bei Wandzerstörung, Pointer-Lock-Freigabe & Input-Reset beim Öffnen von `#overview-modal`, `window.__MAZE_OVERDRIVE__` v`0.4.1-p4.1`)
+  - `tests/p1.test.mjs` (Exit-Check auf `data.floors[data.exit.floorIndex ?? 0]` angepasst) & `tests/p4_1.test.mjs` (7 neue Unit-Tests für `getFloorCount()`, Multi-Floor-Erreichbarkeit, Leiter, Fallloch, Schalter-Treppe hoch/runter, 3D-BFS-Pfad-Kompass, Hit-Flash & Etagen-Audio)
+- **Behobene Fehler bei Review/Tests:**
+  - `src/gameplay/items.js`: `nextTransition` im BFS-Pfad-Scan wurde bisher bei `i >= 3` abgebrochen; jetzt läuft der Scan bis zum ersten Etagenwechsel (`wpLocked` entkoppelt Waypoint-Sperre). Zusätzlich Schutz gegen horizontales Routing über Falllöcher (`!holeSet.has(cur)`).
+  - `src/gameplay/playerController.js`: `supportY` bei aktiver Schalter-Treppe korrigiert, damit absteigende Spieler nicht zurück auf `tY` schnappen.
+  - `src/main.js`: `onToggleOverview()` ruft beim Öffnen von `#overview-modal` jetzt `playerController.clearInputs()` und `playerController.exitLock()` auf, damit Mausklicks auf `E2`/`E3`/`Schließen (Tab)` nicht vom aktiven Pointer Lock abgefangen werden.
+- **Unit-Tests (`npm test`):** `27/27` bestanden (`7` P1 + `6` P2 + `7` P3/P3.2 + `7` P4.1).
+- **Build-Check (`npm run build`):** Erfolgreich ohne Fehler (`vite v6.4.6`, `18` Module, `dist/index.html` `12,70 kB`, `dist/assets/index-_4rAJYFB.css` `17,85 kB`, `dist/assets/index-CxGNhSCK.js` `693,89 kB` in `3,96 s`).
+- **Browser-Verifikation (`http://127.0.0.1:5173`, `1280×720`):**
+  - `0` Konsolenfehler, `0` JS-/Page-Runtime-Fehler (*Hinweis:* Netzwerk-Subressourcen-Mitschnitt war im Browser-Prüfwerkzeug nicht verfügbar; Hauptdokument lud fehlerfrei).
+  - `W01-L001`: `P4.1`-Badge, `20×20`, `E1`, `20` Draw Calls, `4/4` Chunks.
+  - `W01-L003`: `30×30`, `E1/3`, `44–48` Draw Calls (`< 70`), `8/12` Chunks, `E1/E2/E3`-Tabs, Pfad-Kompass (`KERN · 74 m`), starker roter Treffer-Flash und gepunktete Cyan-Pfadkrümel sichtbar.
+  - `Tab`-Übersichtskarte nach Pointer-Lock-Fix verifiziert: Klick auf `E2` und `E3` schaltet `#overview-floor-label` & `is-active` sauber um (`E3`: `0% erkundet`), `Schließen (Tab)` schließt das Modal fehlerfrei.
+- **Offen:** **P4.2** (Fallen, Magnete, Schlamm/Pfeile, Zeit-Items & Phasenschild) und **P4.3** (Railgun, Drohnen, Schulter-Slots & XP-/Skill-Menü).
+

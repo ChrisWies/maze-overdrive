@@ -8,11 +8,13 @@ import {
   TILE,
   WORLD_METRICS,
   PLAYER_CONFIG,
+  VERTICAL_CONFIG,
   FULL_WALL_TILES,
   getBalanceValue,
   getGlobalSpeedScale,
   setGlobalSpeedScale,
 } from '../config/balanceConfig.js';
+import { getActiveStairSurfaceY } from '../world/mazeGenerator.js';
 
 const PITCH_LIMIT = Math.PI * 0.48;
 const MAX_DT = 0.05;
@@ -29,6 +31,7 @@ let lastMouseY = 0;
 let domEl = null;
 let domCallbacks = null;
 let boundAbort = null;
+let interactConsumedKeyE = false;
 
 function createDefaultState() {
   const standEye = getBalanceValue('PLAYER_CONFIG.standEyeHeight', PLAYER_CONFIG.standEyeHeight);
@@ -64,8 +67,15 @@ function createDefaultState() {
     deathTilt: 0,
     screenShake: 0,
     lastHitTimer: 0,
+    lastHitStrength: 1.0,
     lastHitSource: null,
     lastHitAngle: null,
+    onLadder: false,
+    activeLadderId: null,
+    ladderCooldown: 0,
+    ladderStepAcc: 0,
+    fallingHole: null,
+    pendingFall: null,
     stepDistAcc: 0,
     pendingStep: null,
     globalSpeedScale: getGlobalSpeedScale(),
@@ -256,6 +266,13 @@ export function bindDom(element, callbacks = {}) {
       state.crouchToggle = !state.crouchToggle;
     }
 
+    if (code === 'KeyE' && !e.repeat && !e.ctrlKey && !e.altKey && domCallbacks?.onInteract) {
+      if (domCallbacks.onInteract()) {
+        interactConsumedKeyE = true;
+        return;
+      }
+    }
+
     if (code === 'Space' && !e.repeat) {
       state.jumpBufferTimer = getBalanceValue('PLAYER_CONFIG.jumpBufferTime', PLAYER_CONFIG.jumpBufferTime);
     }
@@ -272,12 +289,14 @@ export function bindDom(element, callbacks = {}) {
   };
 
   const onKeyUp = (e) => {
+    if (e.code === 'KeyE') interactConsumedKeyE = false;
     keys.delete(e.code);
   };
 
   const onBlur = () => {
     keys.clear();
     dragging = false;
+    interactConsumedKeyE = false;
     if (domCallbacks?.onFireEnd) domCallbacks.onFireEnd();
   };
 
@@ -348,6 +367,7 @@ export function unbindDom() {
   }
   keys.clear();
   dragging = false;
+  interactConsumedKeyE = false;
   pointerLocked = false;
   domEl = null;
   domCallbacks = null;
@@ -382,6 +402,7 @@ export function isPointerLocked() {
 export function clearInputs() {
   keys.clear();
   dragging = false;
+  interactConsumedKeyE = false;
 }
 
 export function setKeyState(code, down) {
@@ -411,6 +432,43 @@ export function init(levelData, opts = {}) {
   return getState();
 }
 
+function findActiveStairSurface(px, pz, py, radius, stepUpTolerance) {
+  const list = levelRef?.switchStairs;
+  if (!Array.isArray(list)) return null;
+  let best = null;
+  for (const sw of list) {
+    if (!sw?.active) continue;
+    const y = getActiveStairSurfaceY(sw, px, pz, radius);
+    if (y === null) continue;
+    const bY = sw.bottomY ?? sw.fromFloor * WORLD_METRICS.floorHeight;
+    if (py < bY - 0.15) continue;
+    if (y > py + stepUpTolerance) continue;
+    if (!best || y > best.y) {
+      best = { sw, y };
+    }
+  }
+  return best;
+}
+
+function decayTimersAndDeath(clampedDt) {
+  if (state.lastHitTimer > 0) {
+    state.lastHitTimer = Math.max(0, state.lastHitTimer - clampedDt);
+    if (state.lastHitTimer === 0) {
+      state.lastHitSource = null;
+      state.lastHitAngle = null;
+    }
+  }
+  if (state.screenShake > 0) {
+    state.screenShake = Math.max(0, state.screenShake - clampedDt * 2.2);
+  }
+  if (state.dead) {
+    state.deathTilt += (0.52 - state.deathTilt) * Math.min(1, clampedDt * 6.0);
+    state.eyeHeight += (0.45 - state.eyeHeight) * Math.min(1, clampedDt * 6.0);
+  } else if (state.deathTilt !== 0) {
+    state.deathTilt = 0;
+  }
+}
+
 export function update(dt, ctx = {}) {
   if (!levelRef) return state;
   if (ctx.paused) return state;
@@ -420,8 +478,8 @@ export function update(dt, ctx = {}) {
 
   state.globalSpeedScale = getGlobalSpeedScale();
   const effectiveDt = clampedDt * state.globalSpeedScale;
-  const floor = getFloor(state.floorIndex);
-  const floorY = state.floorIndex * WORLD_METRICS.floorHeight;
+  const fh = WORLD_METRICS.floorHeight;
+  const cs = WORLD_METRICS.cellSize;
 
   const radius = getBalanceValue('PLAYER_CONFIG.radius', PLAYER_CONFIG.radius);
   const standHeight = getBalanceValue('PLAYER_CONFIG.standHeight', PLAYER_CONFIG.standHeight);
@@ -433,24 +491,140 @@ export function update(dt, ctx = {}) {
   const jumpVelocity = getBalanceValue('PLAYER_CONFIG.jumpVelocity', PLAYER_CONFIG.jumpVelocity);
   const gravity = getBalanceValue('PLAYER_CONFIG.gravity', PLAYER_CONFIG.gravity);
   const stepUpTolerance = getBalanceValue('PLAYER_CONFIG.stepUpTolerance', PLAYER_CONFIG.stepUpTolerance);
+  const stairStepUpTolerance = getBalanceValue('VERTICAL_CONFIG.stairStepUpTolerance', VERTICAL_CONFIG.stairStepUpTolerance);
   const coyoteTime = getBalanceValue('PLAYER_CONFIG.coyoteTime', PLAYER_CONFIG.coyoteTime);
   const eyeLerpSpeed = getBalanceValue('PLAYER_CONFIG.eyeLerpSpeed', PLAYER_CONFIG.eyeLerpSpeed);
   const turnKeySpeed = getBalanceValue('PLAYER_CONFIG.turnKeySpeed', PLAYER_CONFIG.turnKeySpeed);
   const headBobAmp = getBalanceValue('PLAYER_CONFIG.headBobAmp', PLAYER_CONFIG.headBobAmp);
   const headBobFreq = getBalanceValue('PLAYER_CONFIG.headBobFreq', PLAYER_CONFIG.headBobFreq);
+  const ladderClimbSpeed = getBalanceValue('VERTICAL_CONFIG.ladderClimbSpeed', VERTICAL_CONFIG.ladderClimbSpeed);
+  const ladderInteractRadius = getBalanceValue('VERTICAL_CONFIG.ladderInteractRadius', VERTICAL_CONFIG.ladderInteractRadius);
+  const ladderStepInterval = getBalanceValue('VERTICAL_CONFIG.ladderStepInterval', VERTICAL_CONFIG.ladderStepInterval);
+  const ladderDismountCooldown = getBalanceValue('VERTICAL_CONFIG.ladderDismountCooldown', VERTICAL_CONFIG.ladderDismountCooldown);
+  const holeTriggerRadius = getBalanceValue('VERTICAL_CONFIG.holeTriggerRadius', VERTICAL_CONFIG.holeTriggerRadius);
 
   const input = ctx.input || null;
   const pressed = (code) => (input ? Boolean(input[code]) : keys.has(code));
 
+  if (state.ladderCooldown > 0) {
+    state.ladderCooldown = Math.max(0, state.ladderCooldown - clampedDt);
+  }
+
+  // Optional Q/E smooth turn fallback (skip E if it consumed a switch interaction)
+  const turnLeft = pressed('KeyQ');
+  const turnRight = pressed('KeyE') && !interactConsumedKeyE;
+  if (turnLeft && !turnRight) state.yaw += turnKeySpeed * clampedDt;
+  if (turnRight && !turnLeft) state.yaw -= turnKeySpeed * clampedDt;
+
+  // Ladder mount check
+  const ladders = Array.isArray(levelRef.ladders) ? levelRef.ladders : [];
+  const wantsUpKey = pressed('KeyW') || pressed('ArrowUp') || pressed('Space') || Boolean(input?.jump);
+  const wantsDownKey =
+    pressed('KeyS') || pressed('ArrowDown') || pressed('ControlLeft') || pressed('ControlRight') ||
+    pressed('KeyC') || Boolean(input?.crouch);
+
+  if (!state.onLadder && !state.fallingHole && state.ladderCooldown <= 0 && ladders.length > 0) {
+    for (const ladder of ladders) {
+      const dist = Math.hypot(ladder.x - state.x, ladder.z - state.z);
+      if (state.floorIndex === ladder.fromFloor && dist <= ladderInteractRadius) {
+        if (wantsUpKey && (dist <= 0.85 || pressed('KeyW') || pressed('ArrowUp'))) {
+          state.onLadder = true;
+          state.activeLadderId = ladder.id;
+          state.grounded = false;
+          state.vy = 0;
+          state.vx = 0;
+          state.vz = 0;
+          state.ladderStepAcc = 0;
+          break;
+        }
+      } else if (state.floorIndex === ladder.toFloor && dist <= 0.78) {
+        if (dist <= 0.65 || wantsDownKey || (state.pitch < -0.35 && (pressed('KeyW') || pressed('ArrowUp')))) {
+          state.onLadder = true;
+          state.activeLadderId = ladder.id;
+          state.grounded = false;
+          state.vy = 0;
+          state.vx = 0;
+          state.vz = 0;
+          state.ladderStepAcc = 0;
+          break;
+        }
+      }
+    }
+  }
+
+  // While climbing ladder: vertical movement, gentle shaft centering, safe top/bottom dismount
+  if (state.onLadder) {
+    const ladder = ladders.find((l) => l.id === state.activeLadderId);
+    if (!ladder) {
+      state.onLadder = false;
+      state.activeLadderId = null;
+    } else {
+      let climbDir = 0;
+      if (pressed('KeyW') || pressed('ArrowUp')) {
+        climbDir += state.pitch < -0.45 ? -1 : 1;
+      }
+      if (pressed('Space') || input?.jump) climbDir += 1;
+      if (wantsDownKey) climbDir -= 1;
+      climbDir = Math.max(-1, Math.min(1, climbDir));
+
+      const prevY = state.y;
+      const bY = ladder.bottomY ?? ladder.fromFloor * fh;
+      const tY = ladder.topY ?? ladder.toFloor * fh;
+      state.y += climbDir * ladderClimbSpeed * effectiveDt;
+      state.vx = 0;
+      state.vy = climbDir * ladderClimbSpeed;
+      state.vz = 0;
+
+      const adx = ladder.attachDir?.dx ?? 1;
+      const adz = ladder.attachDir?.dz ?? 0;
+      const targetX = ladder.x - adx * 0.22;
+      const targetZ = ladder.z - adz * 0.22;
+      const pull = Math.min(1, clampedDt * 8.0);
+      state.x += (targetX - state.x) * pull;
+      state.z += (targetZ - state.z) * pull;
+
+      state.floorIndex = state.y >= bY + fh * 0.55 ? ladder.toFloor : ladder.fromFloor;
+      state.eyeHeight += (standEye - state.eyeHeight) * Math.min(1, eyeLerpSpeed * clampedDt);
+      state.currentHeight = standHeight;
+      state.bobOffset *= Math.max(0, 1 - 12 * clampedDt);
+
+      state.ladderStepAcc += Math.abs(state.y - prevY);
+      if (state.ladderStepAcc >= ladderStepInterval) {
+        state.ladderStepAcc -= ladderStepInterval;
+        state.pendingStep = { crouched: false, ladder: true, x: state.x, y: state.y, z: state.z };
+      }
+
+      if (state.y >= tY) {
+        state.y = tY;
+        state.floorIndex = ladder.toFloor;
+        state.x = ladder.x - adx * 0.65;
+        state.z = ladder.z - adz * 0.65;
+        state.onLadder = false;
+        state.activeLadderId = null;
+        state.grounded = true;
+        state.vy = 0;
+        state.ladderCooldown = ladderDismountCooldown;
+      } else if (state.y <= bY && (climbDir < 0 || pressed('KeyA') || pressed('KeyD'))) {
+        state.y = bY;
+        state.floorIndex = ladder.fromFloor;
+        state.onLadder = false;
+        state.activeLadderId = null;
+        state.grounded = true;
+        state.vy = 0;
+        state.ladderCooldown = ladderDismountCooldown;
+      }
+
+      decayTimersAndDeath(clampedDt);
+      return state;
+    }
+  }
+
+  let floor = getFloor(state.floorIndex);
+  let floorY = state.floorIndex * fh;
+
   if (input && input.jump) {
     state.jumpBufferTimer = getBalanceValue('PLAYER_CONFIG.jumpBufferTime', PLAYER_CONFIG.jumpBufferTime);
   }
-
-  // Optional Q/E smooth turn fallback
-  const turnLeft = pressed('KeyQ');
-  const turnRight = pressed('KeyE');
-  if (turnLeft && !turnRight) state.yaw += turnKeySpeed * clampedDt;
-  if (turnRight && !turnLeft) state.yaw -= turnKeySpeed * clampedDt;
 
   // Crouch (Ctrl hold OR C toggle); verify ceiling clearance before standing back up
   const holdCrouch = pressed('ControlLeft') || pressed('ControlRight');
@@ -488,36 +662,118 @@ export function update(dt, ctx = {}) {
   // Move horizontally + resolve wall/half-wall/crate circle-vs-AABB collisions
   state.x += state.vx * effectiveDt;
   state.z += state.vz * effectiveDt;
-  resolveHorizontalCollisions(floor, floorY, radius, stepUpTolerance);
+
+  if (state.fallingHole) {
+    const h = state.fallingHole;
+    const bY = h.bottomY ?? h.toFloor * fh;
+    if (state.y > bY + WORLD_METRICS.wallHeight - state.currentHeight) {
+      // Softly clamp XZ inside shaft opening while passing through slab
+      const minX = h.gx * cs + radius;
+      const maxX = (h.gx + 1) * cs - radius;
+      const minZ = h.gz * cs + radius;
+      const maxZ = (h.gz + 1) * cs - radius;
+      state.x = Math.max(minX, Math.min(maxX, state.x));
+      state.z = Math.max(minZ, Math.min(maxZ, state.z));
+    } else {
+      resolveHorizontalCollisions(floor, floorY, radius, stepUpTolerance);
+    }
+  } else {
+    const preStair = findActiveStairSurface(state.x, state.z, state.y, radius, stairStepUpTolerance);
+    resolveHorizontalCollisions(floor, floorY, radius, preStair ? stairStepUpTolerance : stepUpTolerance);
+  }
+
+  // Check fall-hole trigger when grounded/low on upper floor
+  if (!state.fallingHole && Array.isArray(levelRef.holes)) {
+    for (const hole of levelRef.holes) {
+      if (hole.fromFloor !== state.floorIndex) continue;
+      const d = Math.hypot(hole.x - state.x, hole.z - state.z);
+      if (d <= holeTriggerRadius && state.y <= floorY + 0.15) {
+        state.fallingHole = hole;
+        state.grounded = false;
+        break;
+      }
+    }
+  }
 
   // Jump buffering & coyote time
-  if (state.grounded) state.coyoteTimer = coyoteTime;
+  if (state.grounded && !state.fallingHole) state.coyoteTimer = coyoteTime;
   else state.coyoteTimer = Math.max(0, state.coyoteTimer - clampedDt);
 
   state.jumpBufferTimer = Math.max(0, state.jumpBufferTimer - clampedDt);
 
-  if (state.jumpBufferTimer > 0 && state.coyoteTimer > 0) {
+  if (state.jumpBufferTimer > 0 && state.coyoteTimer > 0 && !state.fallingHole) {
     state.vy = jumpVelocity;
     state.grounded = false;
     state.coyoteTimer = 0;
     state.jumpBufferTimer = 0;
   }
 
-  // Vertical integration + ground/half-wall top support + ceiling clamp
+  // Vertical integration + stair/hole/half-wall support + ceiling clamp
   state.vy -= gravity * effectiveDt;
   state.y += state.vy * effectiveDt;
 
-  const ceilingY = floorY + WORLD_METRICS.wallHeight - state.currentHeight;
+  const activeStair = !state.fallingHole
+    ? findActiveStairSurface(state.x, state.z, state.y, radius, stairStepUpTolerance)
+    : null;
+
+  let ceilingY = floorY + WORLD_METRICS.wallHeight - state.currentHeight;
+  if (state.fallingHole) {
+    ceilingY = (state.fallingHole.topY ?? floorY) + WORLD_METRICS.wallHeight - state.currentHeight;
+  } else if (activeStair) {
+    const swTop = activeStair.sw.topY ?? activeStair.sw.toFloor * fh;
+    ceilingY = swTop + WORLD_METRICS.wallHeight - state.currentHeight;
+  }
+
   if (state.y > ceilingY) {
     state.y = ceilingY;
     if (state.vy > 0) state.vy = 0;
   }
 
-  const supportY = computeSupportY(floor, floorY, radius, stepUpTolerance);
+  // Compute floor support height
+  let supportY = floorY;
+  if (state.fallingHole) {
+    const hole = state.fallingHole;
+    const bY = hole.bottomY ?? hole.toFloor * fh;
+    const tY = hole.topY ?? hole.fromFloor * fh;
+    supportY = bY;
+    if (state.y < tY - 0.75) {
+      state.floorIndex = hole.toFloor;
+      floor = getFloor(state.floorIndex);
+      floorY = state.floorIndex * fh;
+    }
+  } else {
+    supportY = computeSupportY(floor, floorY, radius, stepUpTolerance);
+    if (activeStair) {
+      const sw = activeStair.sw;
+      const bY = sw.bottomY ?? sw.fromFloor * fh;
+      const tY = sw.topY ?? sw.toFloor * fh;
+      supportY = activeStair.y >= tY - 0.05 ? tY : activeStair.y;
+      const nextFloor = Math.max(state.y, activeStair.y) >= bY + fh * 0.55 ? sw.toFloor : sw.fromFloor;
+      if (nextFloor !== state.floorIndex) {
+        state.floorIndex = nextFloor;
+        floor = getFloor(state.floorIndex);
+        floorY = state.floorIndex * fh;
+      }
+    }
+  }
+
   if (state.y <= supportY) {
     state.y = supportY;
     state.vy = 0;
     state.grounded = true;
+    if (state.fallingHole) {
+      const hole = state.fallingHole;
+      state.floorIndex = hole.toFloor;
+      state.pendingFall = {
+        fromFloor: hole.fromFloor,
+        toFloor: hole.toFloor,
+        damage: getBalanceValue('VERTICAL_CONFIG.holeFallDamage', VERTICAL_CONFIG.holeFallDamage),
+        x: state.x,
+        y: state.y,
+        z: state.z,
+      };
+      state.fallingHole = null;
+    }
   } else {
     state.grounded = false;
   }
@@ -538,24 +794,7 @@ export function update(dt, ctx = {}) {
     state.bobOffset *= Math.max(0, 1 - 12 * clampedDt);
   }
 
-  // Decay hit vignette & screen shake timers
-  if (state.lastHitTimer > 0) {
-    state.lastHitTimer = Math.max(0, state.lastHitTimer - clampedDt);
-    if (state.lastHitTimer === 0) {
-      state.lastHitSource = null;
-      state.lastHitAngle = null;
-    }
-  }
-  if (state.screenShake > 0) {
-    state.screenShake = Math.max(0, state.screenShake - clampedDt * 2.2);
-  }
-  if (state.dead) {
-    state.deathTilt += (0.52 - state.deathTilt) * Math.min(1, clampedDt * 6.0);
-    state.eyeHeight += (0.45 - state.eyeHeight) * Math.min(1, clampedDt * 6.0);
-  } else if (state.deathTilt !== 0) {
-    state.deathTilt = 0;
-  }
-
+  decayTimersAndDeath(clampedDt);
   return state;
 }
 
@@ -616,7 +855,8 @@ export function applyDamage(amount, meta = {}) {
     rem -= absorbed;
   }
   state.hp = Math.max(0, state.hp - rem);
-  state.lastHitTimer = getBalanceValue('WEAPONS_CONFIG.hitFlashDuration', 0.35);
+  state.lastHitTimer = getBalanceValue('WEAPONS_CONFIG.hitFlashDuration', 0.52);
+  state.lastHitStrength = Math.min(1.0, 0.72 + dmg * 0.024);
   state.lastHitSource = meta.source || 'damage';
 
   if (meta.origin && Number.isFinite(meta.origin.x) && Number.isFinite(meta.origin.z)) {
@@ -633,7 +873,7 @@ export function applyDamage(amount, meta = {}) {
     state.lastHitAngle = null;
   }
 
-  state.screenShake = Math.min(0.45, Math.max(state.screenShake, dmg * 0.015));
+  state.screenShake = Math.min(0.55, Math.max(state.screenShake, 0.14 + dmg * 0.018));
   if (state.hp <= 0) {
     state.dead = true;
   }
@@ -692,11 +932,18 @@ export function consumeStepEvent() {
   return ev;
 }
 
+export function consumeFallEvent() {
+  const ev = state.pendingFall;
+  state.pendingFall = null;
+  return ev;
+}
+
 export function resetHp() {
   state.hp = state.maxHp;
   state.dead = false;
   state.deathTilt = 0;
   state.lastHitTimer = 0;
+  state.lastHitStrength = 1.0;
   state.lastHitSource = null;
   state.lastHitAngle = null;
   state.screenShake = 0;
@@ -735,6 +982,7 @@ export function getState() {
 
 export function getStanceLabel() {
   if (state.dead) return 'TOT';
+  if (state.onLadder) return 'KLETTERT';
   if (!state.grounded) return 'SPRUNG';
   if (state.crouched) return 'GEDUCKT';
   return 'STEHEND';

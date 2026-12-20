@@ -55,7 +55,15 @@ export function computeStereoParams(listener, sourcePos, maxDist = AUDIO_CONFIG.
   const clampedMax = Math.max(1, maxDist);
   const linear = Math.max(0, Math.min(1, 1 - dist / clampedMax));
   // Mild perceptual rolloff so footsteps & gunfire stay clearly audible in mid-range
-  return { pan, gain: Math.pow(linear, 1.55), dist };
+  let gain = Math.pow(linear, 1.55);
+  if (
+    listener.floorIndex !== undefined &&
+    sourcePos.floorIndex !== undefined &&
+    listener.floorIndex !== sourcePos.floorIndex
+  ) {
+    gain *= 0.45;
+  }
+  return { pan, gain, dist };
 }
 
 function jitter(amount = 0.06) {
@@ -619,6 +627,26 @@ export function playVictory() {
   chord.forEach((f, idx) => {
     playTone({ f0: f, f1: f * 1.005, dur: 0.68, type: 'triangle', vol: 0.2, filterFreq: 1600, delay: idx * 0.12, wet: 1.3, rateVar: 0 });
   });
+}
+
+export function playLadderStep() {
+  if (playSampleIfLoaded('ladder_step', 0.55, 0, 0.08, 0.5)) return;
+  playTone({ f0: 360, f1: 210, dur: 0.075, type: 'triangle', vol: 0.18, filterFreq: 1500, wet: 0.6, rateVar: 0.08 });
+  playNoiseLayer({ kind: 'pink', dur: 0.055, f0: 1900, f1: 720, q: 2.2, vol: 0.16, wet: 0.55 });
+}
+
+export function playSwitchActivate() {
+  if (playSampleIfLoaded('switch_activate', 0.8, 0, 0.02, 0.9)) return;
+  playTone({ f0: 160, f1: 420, dur: 0.18, type: 'sawtooth', vol: 0.22, filterFreq: 1100, wet: 0.9, saturate: true });
+  playTone({ f0: 110, f1: 58, dur: 0.26, type: 'square', vol: 0.26, delay: 0.14, filterFreq: 680, wet: 1.0 });
+  playTone({ f0: 523.25, f1: 659.25, dur: 0.24, type: 'sine', vol: 0.18, delay: 0.22, wet: 1.0 });
+  playNoiseLayer({ kind: 'brown', dur: 0.22, f0: 480, f1: 120, filterType: 'lowpass', vol: 0.34, delay: 0.12, wet: 0.9 });
+}
+
+export function playFallLand(heavy = true) {
+  if (playSampleIfLoaded('fall_land', heavy ? 0.9 : 0.6, 0, 0.04, 0.8)) return;
+  playTone({ f0: heavy ? 118 : 145, f1: 30, dur: heavy ? 0.34 : 0.18, type: 'sine', vol: heavy ? 0.72 : 0.42, wet: 0.85, saturate: true });
+  playNoiseLayer({ kind: 'brown', dur: heavy ? 0.28 : 0.14, f0: 420, f1: 80, filterType: 'lowpass', vol: heavy ? 0.58 : 0.3, wet: 0.9, saturate: true });
 }
 
 function playMusicDrone(freq, dur, vol, wave = 'sawtooth', cutoff = 280) {

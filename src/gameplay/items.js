@@ -102,27 +102,76 @@ function shuffleInPlace(arr, rng) {
   }
 }
 
+let compassCacheKey = null;
+let compassCacheResult = null;
+
+export function invalidateCompassCache() {
+  compassCacheKey = null;
+  compassCacheResult = null;
+}
+
+function markLinkCellsOccupied(levelData, usedByFloor) {
+  const floors = levelData?.floors || [];
+  const mark = (fIdx, gx, gz) => {
+    const fl = floors[fIdx];
+    if (!fl || !usedByFloor[fIdx]) return;
+    if (gx >= 0 && gz >= 0 && gx < fl.w && gz < fl.h) {
+      markOccupied(usedByFloor[fIdx], fl.w, gx, gz);
+    }
+  };
+
+  for (const l of levelData?.ladders || []) {
+    mark(l.fromFloor, l.gx, l.gz);
+    mark(l.toFloor, l.gx, l.gz);
+    if (l.attachDir) {
+      mark(l.fromFloor, l.gx - l.attachDir.dx, l.gz - l.attachDir.dz);
+      mark(l.toFloor, l.gx - l.attachDir.dx, l.gz - l.attachDir.dz);
+    }
+  }
+  for (const h of levelData?.holes || []) {
+    mark(h.fromFloor, h.gx, h.gz);
+    mark(h.toFloor, h.gx, h.gz);
+  }
+  for (const sw of levelData?.switchStairs || []) {
+    for (const c of sw.cells || []) {
+      mark(sw.fromFloor, c.gx, c.gz);
+      mark(sw.toFloor, c.gx, c.gz);
+    }
+    if (sw.landingCell) {
+      mark(sw.fromFloor, sw.landingCell.gx, sw.landingCell.gz);
+      mark(sw.toFloor, sw.landingCell.gx, sw.landingCell.gz);
+    }
+    if (sw.pedestal) mark(sw.pedestal.floorIndex, sw.pedestal.gx, sw.pedestal.gz);
+    if (sw.topPedestal) mark(sw.topPedestal.floorIndex, sw.topPedestal.gx, sw.topPedestal.gz);
+  }
+}
+
 export function init(levelData, opts = {}) {
   levelRef = levelData || null;
   state = createDefaultState();
+  invalidateCompassCache();
   if (!levelData || !levelData.floors?.[0]) return getState();
 
-  const floor = levelData.floors[0];
+  const floors = levelData.floors;
+  const floorCount = floors.length;
   const seedInt = (levelData.seedHash ?? hashSeed(levelData.seed || 'W01-L001')) ^ 0x17e45;
   rngFn = typeof opts.rng === 'function' ? opts.rng : mulberry32(seedInt >>> 0);
 
-  const used = new Set();
+  const usedByFloor = floors.map(() => new Set());
   const spawn = levelData.spawn || { gx: 1, gz: 1, floorIndex: 0 };
-  markOccupied(used, floor.w, spawn.gx, spawn.gz);
+  markOccupied(usedByFloor[spawn.floorIndex ?? 0], floors[spawn.floorIndex ?? 0].w, spawn.gx, spawn.gz);
+  markLinkCellsOccupied(levelData, usedByFloor);
 
-  // 1. Place Reactor Cores (up to CORE_LOOP_CONFIG.coreCount, using candidateCoreSpawns)
+  // 1. Place Reactor Cores (honoring each core's floorIndex)
   const targetCoreCount = getBalanceValue('CORE_LOOP_CONFIG.coreCount', CORE_LOOP_CONFIG.coreCount);
   const coreCandidates = Array.isArray(levelData.candidateCoreSpawns) ? levelData.candidateCoreSpawns : [];
   for (let i = 0; i < coreCandidates.length && state.cores.length < targetCoreCount; i++) {
     const c = coreCandidates[i];
-    if (isCellOccupied(used, floor.w, c.gx, c.gz)) continue;
-    markOccupied(used, floor.w, c.gx, c.gz);
-    const wp = gridToWorldCenter(c.gx, c.gz, c.floorIndex ?? 0);
+    const fi = Math.max(0, Math.min(floorCount - 1, c.floorIndex ?? 0));
+    const fl = floors[fi];
+    if (!fl || isCellOccupied(usedByFloor[fi], fl.w, c.gx, c.gz)) continue;
+    markOccupied(usedByFloor[fi], fl.w, c.gx, c.gz);
+    const wp = gridToWorldCenter(c.gx, c.gz, fi);
     state.cores.push({
       id: state.cores.length + 1,
       gx: c.gx,
@@ -130,7 +179,7 @@ export function init(levelData, opts = {}) {
       x: wp.x,
       y: wp.y,
       z: wp.z,
-      floorIndex: c.floorIndex ?? 0,
+      floorIndex: fi,
       collected: false,
     });
   }
@@ -139,22 +188,25 @@ export function init(levelData, opts = {}) {
   // 2. Place Exit Portal
   if (levelData.exit) {
     const ex = levelData.exit;
-    markOccupied(used, floor.w, ex.gx, ex.gz);
+    const efi = Math.max(0, Math.min(floorCount - 1, ex.floorIndex ?? 0));
+    const efl = floors[efi];
+    markOccupied(usedByFloor[efi], efl.w, ex.gx, ex.gz);
+    const wp = gridToWorldCenter(ex.gx, ex.gz, efi);
     state.exit = {
       gx: ex.gx,
       gz: ex.gz,
-      x: ex.x,
-      y: ex.y ?? 0,
-      z: ex.z,
-      floorIndex: ex.floorIndex ?? 0,
+      x: ex.x ?? wp.x,
+      y: ex.y ?? wp.y,
+      z: ex.z ?? wp.z,
+      floorIndex: efi,
       active: false,
     };
   } else {
-    // Fallback if a minimal test arena has no exit
-    const open = collectOpenCandidates(floor, spawn, 4, used);
+    const floor = floors[0];
+    const open = collectOpenCandidates(floor, spawn, 4, usedByFloor[0]);
     const pick = open[open.length - 1] || { gx: spawn.gx, gz: spawn.gz };
     const wp = gridToWorldCenter(pick.gx, pick.gz, 0);
-    markOccupied(used, floor.w, pick.gx, pick.gz);
+    markOccupied(usedByFloor[0], floor.w, pick.gx, pick.gz);
     state.exit = {
       gx: pick.gx,
       gz: pick.gz,
@@ -166,47 +218,49 @@ export function init(levelData, opts = {}) {
     };
   }
 
-  // 3. Place 1 Ammo Dispenser away from spawn
-  const hallSpots = [];
-  if (Array.isArray(levelData.rooms)) {
-    for (const r of levelData.rooms) {
-      if (floor.cells[r.cz * floor.w + r.cx] !== TILE.EMPTY) continue;
-      if (isCellOccupied(used, floor.w, r.cx, r.cz)) continue;
-      const dSq = (r.cx - spawn.gx) ** 2 + (r.cz - spawn.gz) ** 2;
-      if (dSq >= 16) hallSpots.push({ gx: r.cx, gz: r.cz, dSq });
+  // 3. Place Ammo Dispensers (floor 0, plus top floor when floorCount >= 2)
+  const dispenserFloors = floorCount >= 2 ? [0, floorCount - 1] : [0];
+  let nextDispId = 1;
+  for (const dfi of dispenserFloors) {
+    const fl = floors[dfi];
+    const hallSpots = [];
+    if (Array.isArray(levelData.rooms)) {
+      for (const r of levelData.rooms) {
+        if ((r.floorIndex ?? 0) !== dfi) continue;
+        if (fl.cells[r.cz * fl.w + r.cx] !== TILE.EMPTY) continue;
+        if (isCellOccupied(usedByFloor[dfi], fl.w, r.cx, r.cz)) continue;
+        const dSq = (r.cx - spawn.gx) ** 2 + (r.cz - spawn.gz) ** 2;
+        if (dfi > 0 || dSq >= 16) hallSpots.push({ gx: r.cx, gz: r.cz, dSq });
+      }
+    }
+    hallSpots.sort((a, b) => b.dSq - a.dSq);
+    const pool = hallSpots.length > 0 ? hallSpots : collectOpenCandidates(fl, spawn, dfi > 0 ? 1 : 9, usedByFloor[dfi]);
+    if (pool.length > 0) {
+      const dSpot = pool[0];
+      markOccupied(usedByFloor[dfi], fl.w, dSpot.gx, dSpot.gz);
+      const wp = gridToWorldCenter(dSpot.gx, dSpot.gz, dfi);
+      state.dispensers.push({
+        id: nextDispId++,
+        gx: dSpot.gx,
+        gz: dSpot.gz,
+        x: wp.x,
+        y: wp.y,
+        z: wp.z,
+        floorIndex: dfi,
+        cooldown: 0,
+        ready: true,
+      });
     }
   }
-  hallSpots.sort((a, b) => b.dSq - a.dSq);
-  const dispenserPool = hallSpots.length > 0 ? hallSpots : collectOpenCandidates(floor, spawn, 9, used);
-  if (dispenserPool.length > 0) {
-    const dSpot = dispenserPool[0];
-    markOccupied(used, floor.w, dSpot.gx, dSpot.gz);
-    const wp = gridToWorldCenter(dSpot.gx, dSpot.gz, 0);
-    state.dispensers.push({
-      id: 1,
-      gx: dSpot.gx,
-      gz: dSpot.gz,
-      x: wp.x,
-      y: wp.y,
-      z: wp.z,
-      floorIndex: 0,
-      cooldown: 0,
-      ready: true,
-    });
-  }
 
-  // 4. Scatter Medkits, Ammo Packs, and Weak Shields
+  // 4. Scatter Medkits, Ammo Packs, and Weak Shields proportionally across all floors
   const diffPreset = DIFFICULTY[levelData.difficulty] || DIFFICULTY.medium;
-  const sizeScale = Math.max(1, (floor.w * floor.h) / 400); // 1.0 at 20x20
-  const medkitCount = Math.max(3, Math.round(3.5 * Math.sqrt(sizeScale)));
-  const ammoCount = Math.max(5, Math.round(6 * Math.sqrt(sizeScale) * diffPreset.ammoBuffer));
-  const shieldCount = Math.max(2, Math.round(2 * Math.sqrt(sizeScale)));
-
-  let openCells = collectOpenCandidates(floor, spawn, 16, used);
-  if (openCells.length < medkitCount + ammoCount + shieldCount) {
-    openCells = collectOpenCandidates(floor, spawn, 4, used);
-  }
-  shuffleInPlace(openCells, rngFn);
+  const f0 = floors[0];
+  const sizeScale = Math.max(1, (f0.w * f0.h) / 400); // 1.0 at 20x20
+  const floorMult = 1 + (floorCount - 1) * 0.55;
+  const medkitCount = Math.max(3, Math.round(3.5 * Math.sqrt(sizeScale) * floorMult));
+  const ammoCount = Math.max(5, Math.round(6 * Math.sqrt(sizeScale) * diffPreset.ammoBuffer * floorMult));
+  const shieldCount = Math.max(2, Math.round(2 * Math.sqrt(sizeScale) * floorMult));
 
   const medkitKinds = ['medkit_small', 'medkit_medium', 'medkit_small', 'medkit_large'];
   const ammoKinds = ['ammo_mg', 'ammo_pistol', 'ammo_laser', 'ammo_mg'];
@@ -215,16 +269,31 @@ export function init(levelData, opts = {}) {
   for (let i = 0; i < ammoCount; i++) queue.push(ammoKinds[i % ammoKinds.length]);
   for (let i = 0; i < shieldCount; i++) queue.push('shield_weak');
 
+  const openByFloor = floors.map((fl, fi) => {
+    let list = collectOpenCandidates(fl, spawn, fi === 0 ? 16 : 0, usedByFloor[fi]);
+    if (list.length < 4 && fi === 0) {
+      list = collectOpenCandidates(fl, spawn, 4, usedByFloor[fi]);
+    }
+    shuffleInPlace(list, rngFn);
+    return list;
+  });
+  const cursors = floors.map(() => 0);
+
   const medkitCfg = getBalanceValue('CORE_LOOP_CONFIG.medkitHeal', CORE_LOOP_CONFIG.medkitHeal);
   const ammoCfg = getBalanceValue('CORE_LOOP_CONFIG.ammoPickup', CORE_LOOP_CONFIG.ammoPickup);
   const shieldCfg = getBalanceValue('CORE_LOOP_CONFIG.shieldPickup', CORE_LOOP_CONFIG.shieldPickup);
 
-  let cursor = 0;
-  for (const kind of queue) {
-    if (cursor >= openCells.length) break;
-    const cell = openCells[cursor++];
-    markOccupied(used, floor.w, cell.gx, cell.gz);
-    const wp = gridToWorldCenter(cell.gx, cell.gz, 0);
+  for (let qIdx = 0; qIdx < queue.length; qIdx++) {
+    const kind = queue[qIdx];
+    let targetFi = qIdx % floorCount;
+    if (cursors[targetFi] >= openByFloor[targetFi].length) {
+      targetFi = openByFloor.findIndex((arr, i) => cursors[i] < arr.length);
+      if (targetFi < 0) break;
+    }
+    const fl = floors[targetFi];
+    const cell = openByFloor[targetFi][cursors[targetFi]++];
+    markOccupied(usedByFloor[targetFi], fl.w, cell.gx, cell.gz);
+    const wp = gridToWorldCenter(cell.gx, cell.gz, targetFi);
     let payload = {};
     if (kind === 'medkit_small') payload = { heal: medkitCfg.small };
     else if (kind === 'medkit_medium') payload = { heal: medkitCfg.medium };
@@ -242,7 +311,7 @@ export function init(levelData, opts = {}) {
       x: wp.x,
       y: wp.y,
       z: wp.z,
-      floorIndex: 0,
+      floorIndex: targetFi,
       payload,
       collected: false,
       isDrop: false,
@@ -291,31 +360,277 @@ export function setPhase(nextPhase) {
   state.phase = nextPhase;
 }
 
-export function computeCountdownDuration(playerX, playerZ) {
+export function computeCountdownDuration(playerX, playerZ, playerFloor = 0) {
   const cs = WORLD_METRICS.cellSize;
   const ex = state.exit;
   const distCells = ex ? Math.hypot(ex.gx - playerX / cs, ex.gz - playerZ / cs) : 20;
+  const floorDiff = ex ? Math.abs((ex.floorIndex ?? 0) - (playerFloor ?? 0)) : 0;
   const base = getBalanceValue('CORE_LOOP_CONFIG.countdownBaseSeconds', CORE_LOOP_CONFIG.countdownBaseSeconds);
   const perCell = getBalanceValue('CORE_LOOP_CONFIG.countdownSecPerCell', CORE_LOOP_CONFIG.countdownSecPerCell);
   const minS = getBalanceValue('CORE_LOOP_CONFIG.countdownMinSeconds', CORE_LOOP_CONFIG.countdownMinSeconds);
   const maxS = getBalanceValue('CORE_LOOP_CONFIG.countdownMaxSeconds', CORE_LOOP_CONFIG.countdownMaxSeconds);
-  return clamp(Math.round((base + distCells * perCell) * 10) / 10, minS, maxS);
+  return clamp(Math.round((base + distCells * perCell + floorDiff * 10) * 10) / 10, minS, maxS);
 }
 
-export function activateExitAndCountdown(playerX = 0, playerZ = 0) {
+export function activateExitAndCountdown(playerX = 0, playerZ = 0, playerFloor = 0) {
   if (state.exit) state.exit.active = true;
   state.countdownActive = true;
-  state.countdownDuration = computeCountdownDuration(playerX, playerZ);
+  state.countdownDuration = computeCountdownDuration(playerX, playerZ, playerFloor);
   state.countdownRemaining = state.countdownDuration;
+  invalidateCompassCache();
   return state.countdownDuration;
 }
 
-export function getCompassTarget(playerState) {
+function buildSwitchMask(levelData) {
+  let mask = 0;
+  const list = levelData?.switchStairs;
+  if (!Array.isArray(list)) return 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].active) mask |= (1 << i);
+  }
+  return mask;
+}
+
+function run3dCompassBfs(levelData, startF, startGx, startGz, exitOnly) {
+  const floors = levelData?.floors;
+  if (!Array.isArray(floors) || floors.length === 0) return null;
+  const floorCount = floors.length;
+  const w = floors[0].w;
+  const h = floors[0].h;
+  const slice = w * h;
+  const total = floorCount * slice;
+
+  const toIdx = (f, gx, gz) => f * slice + gz * w + gx;
+  const visited = new Uint8Array(total);
+  const parent = new Int32Array(total);
+  parent.fill(-1);
+  const edgeKind = new Array(total).fill(null);
+
+  // Build hole lookup so walking over holes doesn't accidentally count as flat floor traversal
+  const holeSet = new Set();
+  const holeDown = new Map();
+  for (const hole of levelData.holes || []) {
+    const idx = toIdx(hole.fromFloor, hole.gx, hole.gz);
+    holeSet.add(idx);
+    if (!holeDown.has(idx)) holeDown.set(idx, []);
+    holeDown.get(idx).push({ to: toIdx(hole.toFloor, hole.gx, hole.gz), kind: 'hole', dir: 'down', gx: hole.gx, gz: hole.gz, fromFloor: hole.fromFloor, toFloor: hole.toFloor });
+  }
+
+  // Build vertical adjacency lists
+  const verticalAdj = new Map();
+  const pushEdge = (fromIdx, edge) => {
+    let arr = verticalAdj.get(fromIdx);
+    if (!arr) {
+      arr = [];
+      verticalAdj.set(fromIdx, arr);
+    }
+    arr.push(edge);
+  };
+
+  for (const l of levelData.ladders || []) {
+    const a = toIdx(l.fromFloor, l.gx, l.gz);
+    const b = toIdx(l.toFloor, l.gx, l.gz);
+    pushEdge(a, { to: b, kind: 'ladder', dir: 'up', gx: l.gx, gz: l.gz, fromFloor: l.fromFloor, toFloor: l.toFloor });
+    pushEdge(b, { to: a, kind: 'ladder', dir: 'down', gx: l.gx, gz: l.gz, fromFloor: l.toFloor, toFloor: l.fromFloor });
+  }
+  for (const [fromIdx, list] of holeDown.entries()) {
+    for (const e of list) pushEdge(fromIdx, e);
+  }
+  for (const sw of levelData.switchStairs || []) {
+    if (!sw.active || !sw.cells?.[0] || !sw.landingCell) continue;
+    const c0 = sw.cells[0];
+    const c3 = sw.landingCell;
+    const a = toIdx(sw.fromFloor, c0.gx, c0.gz);
+    const b = toIdx(sw.toFloor, c3.gx, c3.gz);
+    pushEdge(a, { to: b, kind: 'stairs', dir: 'up', gx: c0.gx, gz: c0.gz, fromFloor: sw.fromFloor, toFloor: sw.toFloor });
+    pushEdge(b, { to: a, kind: 'stairs', dir: 'down', gx: c3.gx, gz: c3.gz, fromFloor: sw.toFloor, toFloor: sw.fromFloor });
+  }
+
+  // Build goal index lookup
+  const goalMap = new Map();
+  if (exitOnly && state.exit) {
+    goalMap.set(toIdx(state.exit.floorIndex ?? 0, state.exit.gx, state.exit.gz), { kind: 'exit', target: state.exit });
+  } else {
+    for (const c of state.cores) {
+      if (c.collected) continue;
+      goalMap.set(toIdx(c.floorIndex ?? 0, c.gx, c.gz), { kind: 'core', target: c });
+    }
+  }
+  if (goalMap.size === 0) return null;
+
+  const sF = clamp(startF, 0, floorCount - 1);
+  const sX = clamp(startGx, 0, w - 1);
+  const sZ = clamp(startGz, 0, h - 1);
+  const startIdx = toIdx(sF, sX, sZ);
+
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  visited[startIdx] = 1;
+  queue[tail++] = startIdx;
+
+  let foundIdx = -1;
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (goalMap.has(cur)) {
+      foundIdx = cur;
+      break;
+    }
+
+    const f = Math.floor(cur / slice);
+    const rem = cur - f * slice;
+    const gz = Math.floor(rem / w);
+    const gx = rem - gz * w;
+    const fl = floors[f];
+
+    // 1. Cardinal floor edges (do not route flat across a fall-hole pit; only exit downward via verticalAdj)
+    if (cur === startIdx || !holeSet.has(cur)) {
+      for (const [dx, dz] of dirs) {
+        const nx = gx + dx;
+        const nz = gz + dz;
+        if (nx < 0 || nz < 0 || nx >= w || nz >= h) continue;
+        const nIdx = cur + dx + dz * w;
+        if (visited[nIdx]) continue;
+        const tile = fl.cells[nz * w + nx];
+        if (tile !== TILE.EMPTY && tile !== TILE.HALF) continue;
+        visited[nIdx] = 1;
+        parent[nIdx] = cur;
+        queue[tail++] = nIdx;
+      }
+    }
+
+    // 2. Vertical edges (ladders, holes, active switch-stairs)
+    const vEdges = verticalAdj.get(cur);
+    if (vEdges) {
+      for (const e of vEdges) {
+        if (visited[e.to]) continue;
+        visited[e.to] = 1;
+        parent[e.to] = cur;
+        edgeKind[e.to] = e;
+        queue[tail++] = e.to;
+      }
+    }
+  }
+
+  if (foundIdx < 0) return null;
+  const goalInfo = goalMap.get(foundIdx);
+
+  // Reconstruct path from start -> goal
+  const path = [];
+  let trace = foundIdx;
+  while (trace !== -1) {
+    const f = Math.floor(trace / slice);
+    const rem = trace - f * slice;
+    const gz = Math.floor(rem / w);
+    const gx = rem - gz * w;
+    path.push({ f, gx, gz, idx: trace, via: edgeKind[trace] });
+    trace = parent[trace];
+  }
+  path.reverse();
+  return { ...goalInfo, path };
+}
+
+export function getCompassTarget(playerState, levelData = levelRef) {
   if (!playerState) return null;
+  const cs = WORLD_METRICS.cellSize;
+  const playerFloor = playerState.floorIndex ?? 0;
+  const pgx = Math.floor((playerState.x ?? 0) / cs);
+  const pgz = Math.floor((playerState.z ?? 0) / cs);
+
+  const yaw = playerState.yaw ?? 0;
+  const fwdX = -Math.sin(yaw);
+  const fwdZ = -Math.cos(yaw);
+  const rightX = Math.cos(yaw);
+  const rightZ = -Math.sin(yaw);
+  const angleTo = (tx, tz) => {
+    const dx = tx - playerState.x;
+    const dz = tz - playerState.z;
+    return normalizeAngle(Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ));
+  };
+
+  const exitOnly = Boolean(state.exit?.active);
+  const switchMask = buildSwitchMask(levelData);
+  const cacheKey = `${playerFloor}:${pgx},${pgz}:${state.coresCollected}:${exitOnly ? 1 : 0}:${switchMask}:${state.totalCores}`;
+
+  let bfsRes = null;
+  if (levelData && cacheKey === compassCacheKey) {
+    bfsRes = compassCacheResult;
+  } else if (levelData?.floors?.[0]) {
+    bfsRes = run3dCompassBfs(levelData, playerFloor, pgx, pgz, exitOnly);
+    compassCacheKey = cacheKey;
+    compassCacheResult = bfsRes;
+  }
+
+  if (bfsRes && bfsRes.target && bfsRes.path.length > 0) {
+    const target = bfsRes.target;
+    const path = bfsRes.path;
+    const targetFloor = target.floorIndex ?? 0;
+    const straightDist = Math.hypot(target.x - playerState.x, target.z - playerState.z);
+    const pathDistMeters = Math.max(straightDist * (path.length === 1 ? 1 : 0), (path.length - 1) * cs);
+
+    // Choose lookahead waypoint up to 3 nodes ahead on playerFloor, and find first floor transition along full path
+    let wpNode = path[0];
+    let wpLocked = false;
+    let nextTransition = null;
+    for (let i = 1; i < path.length; i++) {
+      const node = path[i];
+      if (node.f !== playerFloor) {
+        nextTransition = node.via || {
+          kind: 'ladder',
+          dir: node.f > playerFloor ? 'up' : 'down',
+          gx: path[i - 1].gx,
+          gz: path[i - 1].gz,
+          fromFloor: playerFloor,
+          toFloor: node.f,
+        };
+        break;
+      }
+      if (!wpLocked) {
+        wpNode = node;
+        if (i >= 3) wpLocked = true;
+      }
+    }
+
+    const sameCellTarget = path.length === 1 || (wpNode.gx === target.gx && wpNode.gz === target.gz && wpNode.f === targetFloor);
+    const wpWorld = sameCellTarget
+      ? { x: target.x, z: target.z }
+      : { x: (wpNode.gx + 0.5) * cs, z: (wpNode.gz + 0.5) * cs };
+
+    let verticalDir = 'same';
+    if (nextTransition) verticalDir = nextTransition.dir;
+    else if (targetFloor > playerFloor) verticalDir = 'up';
+    else if (targetFloor < playerFloor) verticalDir = 'down';
+
+    return {
+      kind: bfsRes.kind,
+      id: target.id ?? 0,
+      x: target.x,
+      y: target.y,
+      z: target.z,
+      floorIndex: targetFloor,
+      dist: pathDistMeters > 0 ? pathDistMeters : straightDist,
+      pathDist: pathDistMeters,
+      straightDist,
+      relAngle: angleTo(wpWorld.x, wpWorld.z),
+      verticalDir,
+      isPathGuided: true,
+      waypoint: wpWorld,
+      nextTransition,
+      pathCells: path.filter((n) => n.f === playerFloor).slice(0, 24).map((n) => ({ gx: n.gx, gz: n.gz, f: n.f })),
+    };
+  }
+
+  // Fallback Euclidean direction (e.g. if synthetic test has no walkable path)
   let target = null;
   let kind = 'core';
-
-  if (state.exit?.active) {
+  if (exitOnly) {
     target = state.exit;
     kind = 'exit';
   } else {
@@ -329,21 +644,10 @@ export function getCompassTarget(playerState) {
       }
     }
   }
-
   if (!target) return null;
 
-  const dx = target.x - playerState.x;
-  const dz = target.z - playerState.z;
-  const dist = Math.hypot(dx, dz);
-  const yaw = playerState.yaw ?? 0;
-  const fwdX = -Math.sin(yaw);
-  const fwdZ = -Math.cos(yaw);
-  const rightX = Math.cos(yaw);
-  const rightZ = -Math.sin(yaw);
-  const relAngle = normalizeAngle(Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ));
-
+  const dist = Math.hypot(target.x - playerState.x, target.z - playerState.z);
   const targetFloor = target.floorIndex ?? 0;
-  const playerFloor = playerState.floorIndex ?? 0;
   let verticalDir = 'same';
   if (targetFloor > playerFloor) verticalDir = 'up';
   else if (targetFloor < playerFloor) verticalDir = 'down';
@@ -356,8 +660,14 @@ export function getCompassTarget(playerState) {
     z: target.z,
     floorIndex: targetFloor,
     dist,
-    relAngle,
+    pathDist: dist,
+    straightDist: dist,
+    relAngle: angleTo(target.x, target.z),
     verticalDir,
+    isPathGuided: false,
+    waypoint: { x: target.x, z: target.z },
+    nextTransition: null,
+    pathCells: [],
   };
 }
 
@@ -405,11 +715,12 @@ export function update(dt, ctx = {}) {
     if (dist <= coreRadius) {
       c.collected = true;
       state.coresCollected += 1;
+      invalidateCompassCache();
       events.coresCollected.push({ ...c, index: state.coresCollected, total: state.totalCores });
       if (typeof ctx.onAddXp === 'function') ctx.onAddXp(coreXp);
 
       if (state.coresCollected >= state.totalCores && !state.countdownActive) {
-        const dur = activateExitAndCountdown(p.x, p.z);
+        const dur = activateExitAndCountdown(p.x, p.z, p.floorIndex ?? 0);
         events.countdownStarted = true;
         events.notices.push(`Alle Kerne gesammelt! Ausgang aktiv — ${Math.round(dur)}s bis zur Explosion!`);
       } else {
@@ -559,6 +870,7 @@ export function exportState() {
 
 export function importState(saved) {
   if (!saved || typeof saved !== 'object') return getState();
+  invalidateCompassCache();
   state = {
     ...createDefaultState(),
     ...saved,
