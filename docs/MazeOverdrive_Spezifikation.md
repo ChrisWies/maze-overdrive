@@ -203,3 +203,30 @@ Damit Änderungen isoliert bleiben und nie alles neu gebaut werden muss, wird da
 13. `src/tools/editor.js` — Hybrid 2D/3D Editor & `.maze.json` Export/Import
 
 Fortschritt und Modul-Abnahmen werden laufend in `BUILD_STATUS.md` protokolliert.
+
+---
+
+## 12. Detaillierter 5-Stufen-Bauplan (für schrittweise Umsetzung)
+
+Jede Stufe wird einzeln gebaut, mit `npm run build` geprüft, im Browser getestet und in `BUILD_STATUS.md` abgehakt, bevor die nächste Stufe beginnt.
+
+### Stufe 1 — Laufen, Ducken & Erste Karte (Der Grundstein)
+- **Umfang:** Vite-Projektsetup, `balanceConfig.js`, prozeduraler Labyrinth-Generator (1 Etage, 50×50-Standardgröße, breite/enge Gänge, Hallen mit Säulen & halbhohen Deckungen), Chunked-Renderer (`16×16` `InstancedMesh`, prozedurale Texturen), Spieler-Steuerung (`WASD`, Maus, Springen, Ducken) und erste Fog-of-War-Minimap.
+- **Test-Ziel:** Flüssiges Laufen/Ducken in 3D mit stabilen 60 FPS auf dem i7-Notebook.
+
+### Stufe 2 — Waffen, Wandzerstörung & Querschläger
+- **Umfang:** `weaponsRegistry.js` + `weapons.js` (Laserkeule, Pistole, Maschinengewehr, Laser), Wand-Materialien mit eigenen HP (Weich, Roter Ziegel, Panzer-Basalt, Stahlbeton), sichtbare Risse & Trümmer-Partikel, Leuchtspurmunition sowie 3× Abpraller an Beton inklusive gestrichelter Reflexions-Vorschau.
+- **Test-Ziel:** Wände und Kriechlöcher zerschießen, Bandenschüsse an Beton testen.
+
+### Stufe 3 — Bots, Stereo-Sound & Das Spielziel (Erstes komplettes Spiel)
+- **Umfang:** `botManager.js` (Scout, Hunter, Elite mit 3-Block-Aufbau, Anti-Stau-KI, Erstkontakt-Verzögerung, Körper-Kollision, Bot-Zentralen), `audio.js` (Stereo-Panning, 4 Schritt-Profile, Waffen/Ziegel/Spawn/Todessound, dynamische Musik, Herzschlag), Treffer-Vignette, 8 Reaktorkerne + 8er-Ring + Kompass + Flucht-Countdown.
+- **Test-Ziel:** Voll spielbarer Core-Loop vom Start bis zur Flucht.
+
+### Stufe 4 — 3D-Etagen, Fallen, Magnete & Spezial-Gadgets
+- **Umfang:** Etagen `E1–E3` (feste Etagen-Farbcodes, Leitern, Bodenlöcher, Schalter-Podeste, Schlüssel-Türen, Teleporter-Paare), Boden-Zonen (Schlamm, Richtungs-Pfeile, Flackerlicht, Säure, Alarm, Ladepad, Magnet-Cluster), Timing-Laser, Fallgitter & Minen, sowie alle Gadgets (Rucksack, 3 Schilde inkl. 3s-Phasenschild, 4 Stiefel, 3 Zeit-Items mit Farb-/Ton-Shift, 2 Drohnen, Railgun, Schulter-Waffe & -Scanner, 5 Bonus-Relikte, geheime Wand-Verstecke, XP & 5 Skill-Bäume).
+- **Test-Ziel:** Komplettes Feature-Set im 3D-Mehrgeschoss-Labyrinth.
+
+### Stufe 5 — Langzeit-Features, Entwicklermodus (`F2`) & Hybrid-Editor
+- **Umfang:** 10 Kampagnen-Welten (1.000 feste Seeds), Zufalls-Run, `IndexedDB` Save/Resume mitten im Level, 3 Level-Neustarts, Statistik-Seite & Highscores, linke Dev-Leiste (`F2`) + versteckter Cheat-Toggle (`Strg+Alt+C`), sowie Hybrid-Editor (2D-Grundriss + 3D-Gesamtansicht + 3D-Durchlauf + `.maze.json` Datei-Export/Import).
+- **Test-Ziel:** Vollständiges, teamfähiges und feintunbares Release.
+

@@ -46,8 +46,9 @@ Each module exposes `init()`, `update(dt, ctx)`, `exportState()`, `importState(s
 13. `src/tools/editor.js`: Hybrid 2D grid (`Shift` line, rect, `1-3` brush, `Ctrl+Z`, `genBase`, `addFloor`, `autoPopulate`) + 3D orbit view + 3D walkthrough raycast placement (lasers/mines/blocks) + `.maze.json` import/export.
 
 ## 2. Incremental Build Phases (Compile & Verify Per Phase)
-- **P1:** Vite scaffold + `balanceConfig` + `mazeGenerator` (2D) + `worldRenderer` (chunks/InstancedMesh) + `playerController` (move/crouch/jump).
-- **P2:** `weaponsRegistry` + `weapons` (club/pistol/mg/laser/railgun, wall HP/destruction, tracers, 3x ricochet + preview).
-- **P3:** `botManager` (3 types, anti-stuck, spawners) + `audio` (stereo steps, weapons, music) + `ui` (HUD, FoW minimap, 8-core loop, countdown).
-- **P4:** Multi-floor (`E1-E3` colors, ladders, holes, switch-stairs, teleporters), hazards, magnets, all gadgets/drones/time-items/mines/shoulders.
-- **P5:** `saveManager` (`IndexedDB` mid-level save, 3 retries, stats, highscores, 10 worlds) + `devMode` (`F2` + cheats) + `editor` (2D/3D + `.maze.json`).
+**New-Chat Protocol:** Always read `BUILD_STATUS.md` first to see which phase (`P1..P5`) is next, implement only that phase's modules, run `npm run build`, update `BUILD_STATUS.md`, and push.
+- **P1:** Vite scaffold + `balanceConfig` + `mazeGenerator` (2D, 50x50, halls/half-walls) + `worldRenderer` (16x16 chunks/InstancedMesh) + `playerController` (move/crouch/jump) + basic FoW minimap.
+- **P2:** `weaponsRegistry` + `weapons` (club/pistol/mg/laser, wall HP/destruction, tracers, 3x ricochet + preview).
+- **P3:** `botManager` (3 types, anti-stuck, spawners) + `audio` (stereo steps, weapons, music, death) + `ui` (HUD, 8-core loop, compass, countdown).
+- **P4:** Multi-floor (`E1-E3` colors, ladders, holes, switch-stairs, doors, teleporters), zones/hazards/magnets, all gadgets/drones/time-items/mines/shoulders/railgun/XP+skills.
+- **P5:** `saveManager` (`IndexedDB` mid-level save, 3 retries, stats, highscores, 10 worlds) + `devMode` (`F2` + `Ctrl+Alt+C` cheats) + `editor` (2D/3D + `.maze.json`).
