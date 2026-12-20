@@ -9,25 +9,46 @@ echo   MazeOverdrive — Automatischer Starter
 echo ==================================================
 echo.
 
+if exist "%~dp0.node\node.exe" goto use_local_node
 where node >nul 2>&1
+if not errorlevel 1 goto check_npm
+if exist "%ProgramFiles%\nodejs\node.exe" goto use_progfiles_node
+if exist "%LOCALAPPDATA%\Programs\nodejs\node.exe" goto use_localappdata_node
+goto node_missing
+
+:use_local_node
+set "PATH=%~dp0.node;%PATH%"
+goto check_npm
+
+:use_progfiles_node
+set "PATH=%ProgramFiles%\nodejs;%PATH%"
+goto check_npm
+
+:use_localappdata_node
+set "PATH=%LOCALAPPDATA%\Programs\nodejs;%PATH%"
+goto check_npm
+
+:node_missing
+echo [FEHLER] Node.js wurde nicht gefunden!
+echo Bitte starte zuerst Install.bat ^(richtet Node.js automatisch ohne Admin-Rechte ein^)
+echo oder installiere Node.js ^(LTS-Version^) manuell von https://nodejs.org
+echo und starte diese Datei danach erneut.
+echo.
+pause
+exit /b 1
+
+:check_npm
+where npm >nul 2>&1
 if errorlevel 1 (
-    echo [FEHLER] Node.js wurde nicht gefunden!
-    echo Bitte installiere Node.js ^(LTS-Version^) von https://nodejs.org
+    echo [FEHLER] npm wurde nicht gefunden!
+    echo Bitte starte zuerst Install.bat ^(richtet Node.js inkl. npm automatisch ein^)
+    echo oder installiere Node.js ^(LTS-Version^) manuell von https://nodejs.org
     echo und starte diese Datei danach erneut.
     echo.
     pause
     exit /b 1
 )
 
-where npm >nul 2>&1
-if errorlevel 1 (
-    echo [FEHLER] npm wurde nicht gefunden!
-    echo Bitte installiere Node.js ^(inkl. npm^) von https://nodejs.org
-    echo und starte diese Datei danach erneut.
-    echo.
-    pause
-    exit /b 1
-)
 
 if not exist "package.json" (
     echo [FEHLER] package.json wurde in "%CD%" nicht gefunden.

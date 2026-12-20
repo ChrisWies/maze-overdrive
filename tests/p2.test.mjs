@@ -87,6 +87,18 @@ test('start-dev.mjs findFreePort skips occupied TCP port and start.bat uses CRLF
   assert.ok(raw.includes('\r\n'), 'start.bat must use CRLF line endings');
   assert.equal((raw.replace(/\r\n/g, '').match(/\n/g) || []).length, 0, 'start.bat must not contain bare LF');
   assert.ok(raw.includes('scripts\\start-dev.mjs'), 'start.bat must launch scripts\\start-dev.mjs');
+  assert.ok(raw.includes('.node\\node.exe'), 'start.bat must check portable .node\\node.exe');
+
+  const installBatPath = path.join(ROOT, 'Install.bat');
+  assert.ok(fs.existsSync(installBatPath), 'Install.bat must exist in repo root');
+  const installRaw = fs.readFileSync(installBatPath, 'utf8');
+  assert.ok(installRaw.includes('\r\n'), 'Install.bat must use CRLF line endings');
+  assert.equal((installRaw.replace(/\r\n/g, '').match(/\n/g) || []).length, 0, 'Install.bat must not contain bare LF');
+  assert.ok(installRaw.includes('scripts\\install-node.ps1'), 'Install.bat must invoke scripts\\install-node.ps1');
+  assert.ok(installRaw.includes('npm install'), 'Install.bat must run npm install');
+
+  const ps1Path = path.join(ROOT, 'scripts', 'install-node.ps1');
+  assert.ok(fs.existsSync(ps1Path), 'scripts/install-node.ps1 must exist');
 });
 
 test('weaponsRegistry defines 5 data-driven weapons and obeys live DEV_OVERRIDES', () => {
