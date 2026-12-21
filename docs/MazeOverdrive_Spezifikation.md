@@ -163,6 +163,7 @@ Damit das Labyrinth beim Suchen der letzten 3–4 Reaktorkerne nicht leerläuft:
 
 ### 7.4 Bot-KI v2 — Ausweichen, Deckung & Flucht *(ab Welt 3)*
 Welt 1–2 behalten die Basis-KI (Abschnitt 7.2). **Ab Welt 3** (`UNLOCK_SCHEDULE`) gilt zusätzlich; alle Werte stehen in `BOT_AI_CONFIG` und sind live in `F2` einstellbar (`strafeSpeed`, `strafeInterval`, `duckTime`, `popTime`, `fleeBelow`, `returnAbove`, `regenPerSec`, `fleeMaxTime`):
+
 | Typ | Verhalten |
 | :--- | :--- |
 | **Scout (Stufe 1)** | Unverändert: läuft direkt auf den Spieler zu und schießt. |
@@ -173,6 +174,7 @@ Welt 1–2 behalten die Basis-KI (Abschnitt 7.2). **Ab Welt 3** (`UNLOCK_SCHEDUL
 
 ### 7.5 Roboterhunde & Hunde-Zwinger *(ab Welt 2)*
 Kleine Klotz-Roboter (`dog`-Familie), die sich in der Bot-Logik wie Bots verhalten (BFS, Kollision, Pools). Sterben durch **alle Waffen** (auch die Keule). Startwerte (Vorschlag, alles in `DOG_CONFIG` + `F2` einstellbar):
+
 | Typ | Verhalten | Startwerte |
 | :--- | :--- | :--- |
 | **Alarmhund (`alertDog`)** | Bellt bei Entdeckung; alle Bots im Umkreis von **`20 m`** (`alarmRadius`) erhalten sofort die Spielerposition und laufen hin. Schwach und flink, leicht auszuschalten. | HP 20, Tempo 1,3×, Alarmdauer 8 s |
