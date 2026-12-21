@@ -9,6 +9,7 @@ import {
   WORLD_METRICS,
   WORLDS,
   MAZE_GEN_CONFIG,
+  CORE_PLACEMENT,
   FLOOR_COLORS,
   UNBREAKABLE_HP_SENTINEL,
   getBalanceValue,
@@ -731,12 +732,17 @@ function ensureFullConnectivity(cells, w, h, spawnGx, spawnGz, bounds = null) {
   return bfs();
 }
 
-function selectCandidateCoreSpawns(cells, w, h, spawnGx, spawnGz, count, floorIndex = 0, blockedSet = null, bounds = null) {
+function selectCandidateCoreSpawns(cells, w, h, spawnGx, spawnGz, count, floorIndex = 0, blockedSet = null, bounds = null, edgeBudget = null) {
   if (count <= 0) return [];
+  const cfg = getBalanceValue('CORE_PLACEMENT', CORE_PLACEMENT) || CORE_PLACEMENT;
   const minX = bounds ? bounds.minX + 1 : 2;
   const maxX = bounds ? bounds.maxX - 1 : w - 2;
   const minZ = bounds ? bounds.minZ + 1 : 2;
   const maxZ = bounds ? bounds.maxZ - 1 : h - 2;
+  const [zx, zz] = cfg.zoneGrid || [2, 2];
+  const margin = cfg.edgeMargin ?? 3;
+  const spanX = Math.max(1, maxX - minX + 1);
+  const spanZ = Math.max(1, maxZ - minZ + 1);
   const minDistSqThresholds = w <= 25 ? [16, 9, 1, 0] : [36, 16, 4, 0];
   let open = [];
   for (const minDistSq of minDistSqThresholds) {
@@ -747,43 +753,49 @@ function selectCandidateCoreSpawns(cells, w, h, spawnGx, spawnGz, count, floorIn
         if (cells[idx] !== TILE.EMPTY) continue;
         if (blockedSet && blockedSet.has(idx)) continue;
         if (floorIndex === 0 && distSq(gx, gz, spawnGx, spawnGz) < minDistSq) continue;
-        open.push({ gx, gz });
+        const zone = Math.min(zx - 1, Math.floor(((gx - minX) / spanX) * zx)) +
+          zx * Math.min(zz - 1, Math.floor(((gz - minZ) / spanZ) * zz));
+        const edge = gx - minX < margin || maxX - gx < margin || gz - minZ < margin || maxZ - gz < margin;
+        open.push({ gx, gz, zone, edge });
       }
     }
     if (open.length >= count) break;
   }
   if (open.length === 0) return [];
 
+  const budget = edgeBudget || { left: cfg.maxEdgeCores ?? 2 };
+  const zoneCount = new Map();
   const chosen = [];
-  // Greedy farthest-point sampling starting from farthest cell from anchor
-  let first = open[0];
-  let maxD = -1;
-  for (const p of open) {
-    const d = distSq(p.gx, p.gz, spawnGx, spawnGz);
-    if (d > maxD) {
-      maxD = d;
-      first = p;
-    }
-  }
-  chosen.push({ gx: first.gx, gz: first.gz, floorIndex });
+  const minCoreDistSq = (cfg.minCoreDist ?? 6) ** 2;
 
-  while (chosen.length < count) {
+  // Seeded-free deterministic selection: iterate rounds, prefer least-used zones; inside a zone the cell
+  // farthest from already chosen cores / spawn wins (no corner clustering thanks to edge budget).
+  const pickFrom = (strict) => {
     let best = null;
-    let bestMinDist = -1;
+    let bestScore = -Infinity;
     for (const p of open) {
       if (chosen.some((c) => c.gx === p.gx && c.gz === p.gz)) continue;
+      if (p.edge && budget.left <= 0) continue;
+      const zc = zoneCount.get(p.zone) || 0;
+      if (strict && zc >= (cfg.maxPerZone ?? 2)) continue;
       let minD = distSq(p.gx, p.gz, spawnGx, spawnGz);
-      for (const c of chosen) {
-        const d = distSq(p.gx, p.gz, c.gx, c.gz);
-        if (d < minD) minD = d;
-      }
-      if (minD > bestMinDist) {
-        bestMinDist = minD;
+      for (const c of chosen) minD = Math.min(minD, distSq(p.gx, p.gz, c.gx, c.gz));
+      if (strict && chosen.some((c) => distSq(p.gx, p.gz, c.gx, c.gz) < minCoreDistSq)) continue;
+      // Prefer emptier zones, then distance; penalize edge cells
+      const score = -zc * 100000 + Math.min(minD, 900) - (p.edge ? 400 : 0);
+      if (score > bestScore) {
+        bestScore = score;
         best = p;
       }
     }
+    return best;
+  };
+  while (chosen.length < count) {
+    const best = pickFrom(true) || pickFrom(false);
     if (!best) break;
     chosen.push({ gx: best.gx, gz: best.gz, floorIndex });
+    zoneCount.set(best.zone, (zoneCount.get(best.zone) || 0) + 1);
+    if (best.edge) budget.left -= 1;
   }
   return chosen;
 }
@@ -1437,6 +1449,7 @@ export function generateLevel({
       : [3, 3, Math.max(0, coreCount - 6)];
 
   const candidateCoreSpawns = [];
+  const edgeBudget = { left: (getBalanceValue('CORE_PLACEMENT', CORE_PLACEMENT) || CORE_PLACEMENT).maxEdgeCores ?? 2 };
   for (let f = 0; f < floorCount; f++) {
     const fl = floors[f];
     const want = distribution[f] ?? 0;
@@ -1444,7 +1457,7 @@ export function generateLevel({
     const anchor = f === 0
       ? { gx: spawnGrid.gx, gz: spawnGrid.gz }
       : (ladders.find((l) => l.toFloor === f) || { gx: Math.floor((fl.activeBounds.minX + fl.activeBounds.maxX) / 2), gz: Math.floor((fl.activeBounds.minZ + fl.activeBounds.maxZ) / 2) });
-    const picks = selectCandidateCoreSpawns(fl.cells, w, h, anchor.gx, anchor.gz, want, f, usedByFloor[f], fl.activeBounds);
+    const picks = selectCandidateCoreSpawns(fl.cells, w, h, anchor.gx, anchor.gz, want, f, usedByFloor[f], fl.activeBounds, edgeBudget);
     for (const p of picks) {
       usedByFloor[f].add(idxOf(w, p.gx, p.gz));
       candidateCoreSpawns.push(p);
@@ -1462,6 +1475,7 @@ export function generateLevel({
       0,
       usedByFloor[0],
       floors[0].activeBounds,
+      edgeBudget,
     );
     for (const p of extra) {
       candidateCoreSpawns.push(p);

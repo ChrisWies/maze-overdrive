@@ -160,6 +160,42 @@ function resolveCircleVsBox(px, pz, radius, box) {
   return { x: px, z: box.maxZ + radius, nx: 0, nz: 1 };
 }
 
+/** P4.1a: hard clamp to the active floor bounds (radius-aware) + rescue to last valid position */
+export function enforcePerimeter(floor, radius = PLAYER_CONFIG.radius) {
+  const cs = WORLD_METRICS.cellSize;
+  const b = floor?.activeBounds;
+  if (!b) return false;
+  // Outer ring cells (min/max) are perimeter walls: keep the circle fully inside the inner cells
+  const minX = (b.minX + 1) * cs + radius;
+  const maxX = b.maxX * cs - radius;
+  const minZ = (b.minZ + 1) * cs + radius;
+  const maxZ = b.maxZ * cs - radius;
+  let clamped = false;
+  if (!Number.isFinite(state.x) || !Number.isFinite(state.z)) {
+    state.x = state.lastValidX ?? state.x;
+    state.z = state.lastValidZ ?? state.z;
+    return true;
+  }
+  if (state.x < minX) { state.x = minX; clamped = true; }
+  else if (state.x > maxX) { state.x = maxX; clamped = true; }
+  if (state.z < minZ) { state.z = minZ; clamped = true; }
+  else if (state.z > maxZ) { state.z = maxZ; clamped = true; }
+  // Rescue: if we ended up inside a full wall cell, return to last valid position
+  const t = getCellAt(floor, Math.floor(state.x / cs), Math.floor(state.z / cs));
+  if (t !== TILE.EMPTY) {
+    const box = getCellBox(t, Math.floor(state.x / cs), Math.floor(state.z / cs), 0);
+    if (box && box.isFullWall && state.lastValidX !== undefined) {
+      state.x = state.lastValidX;
+      state.z = state.lastValidZ;
+      return true;
+    }
+  } else {
+    state.lastValidX = state.x;
+    state.lastValidZ = state.z;
+  }
+  return clamped;
+}
+
 function resolveHorizontalCollisions(floor, floorY, radius, stepUpTolerance) {
   const cs = WORLD_METRICS.cellSize;
   for (let pass = 0; pass < 2; pass++) {
@@ -659,27 +695,33 @@ export function update(dt, ctx = {}) {
   state.vx = (-sinY * moveF + cosY * moveR) * speed;
   state.vz = (-cosY * moveF - sinY * moveR) * speed;
 
-  // Move horizontally + resolve wall/half-wall/crate circle-vs-AABB collisions
-  state.x += state.vx * effectiveDt;
-  state.z += state.vz * effectiveDt;
+  // Move horizontally in substeps (anti tunnelling) + resolve wall/half-wall/crate collisions
+  const moveDx = state.vx * effectiveDt;
+  const moveDz = state.vz * effectiveDt;
+  const subSteps = Math.max(1, Math.min(8, Math.ceil(Math.hypot(moveDx, moveDz) / Math.max(0.05, radius * 0.5))));
+  for (let si = 0; si < subSteps; si++) {
+    state.x += moveDx / subSteps;
+    state.z += moveDz / subSteps;
 
-  if (state.fallingHole) {
-    const h = state.fallingHole;
-    const bY = h.bottomY ?? h.toFloor * fh;
-    if (state.y > bY + WORLD_METRICS.wallHeight - state.currentHeight) {
-      // Softly clamp XZ inside shaft opening while passing through slab
-      const minX = h.gx * cs + radius;
-      const maxX = (h.gx + 1) * cs - radius;
-      const minZ = h.gz * cs + radius;
-      const maxZ = (h.gz + 1) * cs - radius;
-      state.x = Math.max(minX, Math.min(maxX, state.x));
-      state.z = Math.max(minZ, Math.min(maxZ, state.z));
+    if (state.fallingHole) {
+      const h = state.fallingHole;
+      const bY = h.bottomY ?? h.toFloor * fh;
+      if (state.y > bY + WORLD_METRICS.wallHeight - state.currentHeight) {
+        // Softly clamp XZ inside shaft opening while passing through slab
+        const minX = h.gx * cs + radius;
+        const maxX = (h.gx + 1) * cs - radius;
+        const minZ = h.gz * cs + radius;
+        const maxZ = (h.gz + 1) * cs - radius;
+        state.x = Math.max(minX, Math.min(maxX, state.x));
+        state.z = Math.max(minZ, Math.min(maxZ, state.z));
+      } else {
+        resolveHorizontalCollisions(floor, floorY, radius, stepUpTolerance);
+      }
     } else {
-      resolveHorizontalCollisions(floor, floorY, radius, stepUpTolerance);
+      const preStair = findActiveStairSurface(state.x, state.z, state.y, radius, stairStepUpTolerance);
+      resolveHorizontalCollisions(floor, floorY, radius, preStair ? stairStepUpTolerance : stepUpTolerance);
     }
-  } else {
-    const preStair = findActiveStairSurface(state.x, state.z, state.y, radius, stairStepUpTolerance);
-    resolveHorizontalCollisions(floor, floorY, radius, preStair ? stairStepUpTolerance : stepUpTolerance);
+    if (!state.fallingHole) enforcePerimeter(floor, radius);
   }
 
   // Check fall-hole trigger when grounded/low on upper floor

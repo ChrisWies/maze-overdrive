@@ -331,6 +331,14 @@ export const PLAYER_CONFIG = {
   globalSpeedScale: 1.0,
 };
 
+export const CORE_PLACEMENT = {
+  zoneGrid: [2, 2], // quadrants per floor
+  maxPerZone: 2,
+  maxEdgeCores: 2, // cores allowed near the outer perimeter (all floors)
+  edgeMargin: 3, // cells from activeBounds counted as "edge"
+  minCoreDist: 6, // cells between cores on the same floor
+};
+
 export const MAZE_GEN_CONFIG = {
   defaultSize: 20,
   sizeStep: 5,
@@ -649,6 +657,7 @@ const CONFIG_ROOT = {
   TIME_ITEMS,
   WEAPONS_CONFIG,
   VERTICAL_CONFIG,
+  CORE_PLACEMENT,
 };
 
 /**
